@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cross-Border Rails Comparator — APAC Corridors</title>
+<meta name="description" content="Compare SWIFT, instant payment linkages and regulated stablecoins on six APAC corridors, using editable public benchmarks. As of 21 Dec 2026.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230F6B66'/%3E%3Cpath d='M3 5h10M3 8h6M3 11h8' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<a class="skip-link" href="#calculator">Skip to the calculator</a>
+<div class="page-shell">
+  <header>
+    <div class="masthead">
+      <div>
+        <h1>Cross-Border Rails Comparator — APAC Corridors</h1>
+        <p class="standfirst">What a transfer costs, how fast it settles and whether it is allowed at all, across correspondent banking, instant payment linkages and regulated stablecoins.</p>
+      </div>
+      <span class="meta-pill">Editable Public Benchmarks · As of 21 Dec 2026</span>
+    </div>
+    <p class="banner"><strong>Every default rate is a transparent, editable public benchmark, not a quote.</strong> Defaults are grounded in <a href="https://www.bis.org/publications/working-paper-1385-competing-rails-crossborder-payments-banks-fintechs-and-stablecoins" target="_blank" rel="noopener noreferrer">BIS Working Paper No. 1385</a> (Oct 2026), <a href="https://remitroutes.com/blog/world-bank-remittance-cost-report-2026" target="_blank" rel="noopener noreferrer">World Bank Remittance Prices Worldwide</a> (Q3 2025) and <a href="https://abs.org.sg/docs/library/overview-of-all-e-payment-methods.pdf" target="_blank" rel="noopener noreferrer">MAS/ABS public disclosures</a>. <a href="#assumptions">Edit the assumptions</a> to use your own rates; <a href="#benchmarks-section">some starting ranges</a> have no direct citation and are marked.</p>
+  </header>
+
+  <main>
+    <section class="card controls" id="calculator" aria-labelledby="calc-h">
+      <div class="inputs">
+        <h2 id="calc-h">Your transfer</h2>
+        <div class="field">
+          <label for="corridor">Corridor</label>
+          <select id="corridor" autocomplete="off"></select>
+        </div>
+        <div class="field">
+          <label for="amount" id="amount-label">Transfer amount</label>
+          <input id="amount" type="text" inputmode="decimal" autocomplete="off" value="10,000" aria-describedby="amount-hint amount-error">
+          <p class="error" id="amount-error" hidden>Enter an amount from 1 to 1,000,000,000, with no more than two decimals.</p>
+          <div class="filter-group" id="presets" role="group" aria-label="Preset amounts"></div>
+          <p class="hint" id="amount-hint"></p>
+        </div>
+        <div class="field">
+          <span class="field-label" id="urgency-l">Settlement urgency</span>
+          <div class="filter-group" id="urgency" role="group" aria-labelledby="urgency-l"></div>
+        </div>
+      </div>
+      <div class="elig">
+        <h2>Which rails can carry it</h2>
+        <ul id="eligibility"></ul>
+      </div>
+      <p class="verdict" id="verdict" role="status"></p>
+    </section>
+
+    <div id="results">
+      <section class="section" aria-labelledby="chart-h">
+        <div class="card">
+          <div class="section-head chart-head">
+            <h2 id="chart-h">All-in cost by rail</h2>
+            <ul class="legend"><li><span class="key key-spread"></span>FX spread</li><li><span class="key key-fees"></span>Fixed, network and ramp fees</li><li><span class="key key-blocked"></span>Faded: does not pass, indicative only</li></ul>
+          </div>
+          <div id="chart" class="chart"></div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="cards-h">
+        <div class="section-head"><h2 id="cards-h">The three rails side by side</h2></div>
+        <div class="rail-grid" id="cards"></div>
+        <div class="card card-flush breakdown-card"><div class="table-wrap" tabindex="0" role="region" aria-label="Cost breakdown by rail">
+          <table class="data-table breakdown"><thead id="breakdown-head"></thead><tbody id="breakdown"></tbody></table>
+        </div></div>
+      </section>
+    </div>
+
+    <details class="card section assumptions" id="assumptions" open>
+      <summary><h2>Editable assumptions</h2></summary>
+      <div class="assume-bar">
+        <div class="field"><label for="assume-corridor">Corridor being edited</label><select id="assume-corridor" autocomplete="off"></select></div>
+        <button type="button" class="filter-pill" id="reset">Reset to Public Benchmarks</button>
+        <p class="hint" id="edit-count" role="status"></p>
+      </div>
+      <p class="error" id="assume-error" hidden>Use numbers of zero or more. The last valid value is still in use.</p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Editable assumptions by rail">
+        <table class="data-table assume-table" id="assume-table"><thead id="assume-head"></thead><tbody id="assume"></tbody></table>
+      </div>
+      <p class="hint">The shaded spread column is the one your transfer amount uses.</p>
+      <div class="assume-notes">
+        <div>
+          <h3>How the starting values were set</h3>
+          <ul>
+            <li><strong>Same start in every corridor.</strong> The sources publish no spread for an individual corridor, so corridors differ at first only in which rails exist. Replace the values with your own quotes to price one.</li>
+            <li><strong>SWIFT spread.</strong> Retail is the midpoint of 200–470 bps. SME, Corporate and Treasury are the top, midpoint and bottom of 30–120 bps.</li>
+            <li><strong>Stablecoin spread.</strong> SME, Corporate and Treasury are the top, midpoint and bottom of 10–45 bps, which already includes ramps. Retail has no figure, so it borrows the top.</li>
+            <li><strong>Linkage spread.</strong> 90 bps, the midpoint of 30–150 bps.</li>
+            <li><strong>Fixed fees.</strong> The SWIFT fee is 32.50, the midpoint of US$15–50. Singapore corridors start from the same number in S$, without conversion, so check it against your bank’s tariff.</li>
+            <li><strong>Ticket sizes.</strong> The four bands follow the preset buttons. They are this page’s own grouping, not a published one.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What the sources say</h3>
+          <ul>
+            <li><strong>World Bank RPW, Issue 54, Q3 2025:</strong> sending US$200 costs 6.36% on average worldwide, 5.52% on the International MTO Index and 5.68% across the G20. <a href="https://remitroutes.com/blog/world-bank-remittance-cost-report-2026" target="_blank" rel="noopener noreferrer">RemitRoutes summary</a></li>
+            <li id="bis-note"><strong>BIS Working Paper 1385, 19 Oct 2026:</strong> retail bank FX markups run from about 200 to 470 bps in a small sample, before wire fees. Fintech MTOs have a median all-in cost of around US$40–60 on US$10,000 sent from the US to developed-market currencies; some destinations cost considerably more. <a href="https://www.bis.org/publications/working-paper-1385-competing-rails-crossborder-payments-banks-fintechs-and-stablecoins" target="_blank" rel="noopener noreferrer">BIS paper</a></li>
+            <li><strong>PayNow–PromptPay and PayNow–UPI:</strong> a retail cap of S$1,000 a day, with the transfer fee often waived. <a href="https://abs.org.sg/docs/library/overview-of-all-e-payment-methods.pdf" target="_blank" rel="noopener noreferrer">ABS overview</a>, <a href="https://dollarsandsense.sg/duitnow-promptpay-upi-guide-overseas-paynow-transfers/" target="_blank" rel="noopener noreferrer">Dollars and Sense guide</a></li>
+            <li><strong>Working ranges, not BIS findings:</strong> the 30–120 bps institutional wire spread, US$15–50 wire fee, 10–45 bps stablecoin range and network fee under US$1 do not appear in the BIS summary of the paper. Treat them as starting points and replace them with quotes.</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+
+    <section class="section" id="benchmarks-section" aria-labelledby="bench-h">
+      <div class="section-head"><h2 id="bench-h">Reference benchmarks</h2></div>
+      <div class="card card-flush"><div class="table-wrap" tabindex="0" role="region" aria-label="Reference benchmarks">
+        <table class="data-table"><thead><tr><th scope="col">Benchmark</th><th scope="col" class="num">Value</th><th scope="col">Period or date</th><th scope="col">Used here for</th><th scope="col">Source</th></tr></thead><tbody id="benchmarks"></tbody></table>
+      </div></div>
+      <p class="hint table-note">“Context” means the figure is shown for comparison and does not feed the calculator. World Bank averages are for US$200 transfers, so they do not carry over to larger tickets. A “working range” is an editable starting point that could not be matched to a published statement.</p>
+    </section>
+  </main>
+
+  <footer class="source-footer" id="sources">
+    <h2>Sources and methodology</h2>
+    <p>Public sources retrieved on 21 Dec 2026. “Official” marks a regulator, standard-setter or industry body, “Issuer” marks the company concerned, and the rest are secondary.</p>
+    <p><strong>How eligibility works.</strong> Each rail faces pass or fail checks: does a direct linkage exist, is the amount within the cap, and does it settle in time. One failure rules it out. Nothing is scored or weighted, and rails that fail stay on the page with the reason.</p>
+    <p><strong>How cost works.</strong> All-in cost is the FX spread and any percentage fee applied to the amount, plus the fixed fee. Basis points are that total divided by the amount.</p>
+    <div id="source-groups"></div>
+    <details class="log" id="log">
+      <summary>Activity log on this device</summary>
+      <p>This page records which rails were shown, filtered out or opened. The log stays in this browser’s local storage, holds the latest 200 entries and is never sent anywhere.</p>
+      <p id="log-count"></p>
+      <ol id="log-list"></ol>
+      <button type="button" class="text-button" id="log-clear">Clear log</button>
+    </details>
+    <p class="disclaimer">Public information only. Not a quote, and not legal, regulatory or investment advice.</p>
+  </footer>
+</div>
+<div class="tooltip" id="tooltip" hidden></div>
+<noscript><p class="page-shell">This calculator needs JavaScript.</p></noscript>
+<script src="./app.js"></script>
+</body>
+</html>
