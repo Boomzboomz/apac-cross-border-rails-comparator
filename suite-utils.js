@@ -170,7 +170,11 @@
      ======================================================================== */
 
   var JSON_PARAM = "state";
+  // The decoder ignores any single param (including ?state=) longer than this.
   var MAX_PARAM_LENGTH = 4000;
+  // Share-side limit on the encoded ?state= param: a safety margin under the
+  // decoder limit, so a link that passes stateFitsUrl always decodes.
+  var URL_STATE_LIMIT = 3900;
 
   function base64UrlEncode(str) {
     var bin;
@@ -254,6 +258,55 @@
       } catch (e) { /* unserialisable value: drop it */ }
     }
     return params.toString();
+  }
+
+  /**
+   * Report whether a state object fits in a share link that decodeUrlState
+   * will accept. Measures the decoded length of every param, exactly as the
+   * decoder does, against `limit` (default URL_STATE_LIMIT, never above the
+   * decoder's own MAX_PARAM_LENGTH).
+   * Returns { fits, length (longest param), stateLength, limit }.
+   */
+  function stateFitsUrl(stateObj, limit) {
+    var lim = typeof limit === "number" && isFinite(limit) ? Math.min(limit, MAX_PARAM_LENGTH) : URL_STATE_LIMIT;
+    var qs = encodeUrlState(stateObj);
+    var longest = 0, stateLen = 0;
+    if (qs) {
+      new URLSearchParams(qs).forEach(function (v, k) {
+        if (v.length > longest) longest = v.length;
+        if (k === JSON_PARAM) stateLen = v.length;
+      });
+    }
+    return { fits: longest <= lim && qs.length <= MAX_PARAM_LENGTH * 4, length: longest, stateLength: stateLen, limit: lim };
+  }
+
+  /**
+   * Inspect the current URL's ?state= param without decoding it into app
+   * state. Returns { present, ok, reason, length, limit } where reason is
+   * "too-long", "malformed" or "" (ok). present is false when there is no
+   * state param. Lets an app warn instead of silently dropping shared settings.
+   */
+  function inspectUrlState(options) {
+    var opts = options || {};
+    var loc = global.location || {};
+    var raw = String(opts.search != null ? opts.search : loc.search || "").replace(/^[#?]+/, "");
+    if (!raw) raw = String(opts.hash != null ? opts.hash : loc.hash || "").replace(/^[#?]+/, "");
+    var res = { present: false, ok: true, reason: "", length: 0, limit: MAX_PARAM_LENGTH };
+    if (!raw || raw.indexOf("=") === -1) return res;
+    if (raw.length > MAX_PARAM_LENGTH * 4) return { present: true, ok: false, reason: "too-long", length: raw.length, limit: MAX_PARAM_LENGTH };
+    var params;
+    try { params = new URLSearchParams(raw); } catch (e) { return { present: true, ok: false, reason: "malformed", length: raw.length, limit: MAX_PARAM_LENGTH }; }
+    var packed = params.get(JSON_PARAM);
+    var tooLong = false;
+    params.forEach(function (v) { if (v.length > MAX_PARAM_LENGTH) tooLong = true; });
+    if (packed === null) return tooLong ? { present: true, ok: false, reason: "too-long", length: raw.length, limit: MAX_PARAM_LENGTH } : res;
+    res.present = true;
+    res.length = packed.length;
+    if (tooLong || packed.length > MAX_PARAM_LENGTH) { res.ok = false; res.reason = "too-long"; return res; }
+    try {
+      if (!isPlainObject(JSON.parse(base64UrlDecode(packed)))) { res.ok = false; res.reason = "malformed"; }
+    } catch (e) { res.ok = false; res.reason = "malformed"; }
+    return res;
   }
 
   function coerce(raw, type) {
@@ -392,14 +445,26 @@
    * async Clipboard API where available (HTTPS, localhost) and a hidden
    * textarea otherwise. If both fail, the link is put in the address bar.
    * `triggerEl` (optional) gets data-copied="true" for 2s for styling.
+   * `options.limit` (optional) caps the longest param; links over the cap
+   * (or over the decoder limit) are refused with a toast and not copied.
+   * `options.successMessage` / `options.tooLongMessage` override toasts.
    * Returns a Promise resolving to true on success.
    */
-  function copyShareLink(stateObj, triggerEl) {
+  function copyShareLink(stateObj, triggerEl, options) {
+    var opts = options || {};
+    // Never copy a link the decoder would ignore. Default: the decoder's own
+    // limit (backward compatible); pass options.limit (e.g. URL_STATE_LIMIT)
+    // for a safety margin.
+    var fit = stateFitsUrl(stateObj, typeof opts.limit === "number" ? opts.limit : MAX_PARAM_LENGTH);
+    if (!fit.fits) {
+      showToast(opts.tooLongMessage || "This link would be too long to open with its settings, so it was not copied.", "warn");
+      return Promise.resolve(false);
+    }
     var url = buildShareUrl(stateObj);
 
     function done(ok) {
       if (ok) {
-        showToast("Share link copied to clipboard", "success");
+        showToast(opts.successMessage || "Share link copied to clipboard", "success");
         if (triggerEl && triggerEl.setAttribute) {
           triggerEl.setAttribute("data-copied", "true");
           setTimeout(function () { triggerEl.removeAttribute("data-copied"); }, 2000);
@@ -611,6 +676,7 @@
    * meta.scope      scope / caveat note
    * meta.source     attribution for the print-only .print-brief-footer
    * meta.print      false to update the header without opening the dialog
+   * meta.dateLabel  label for today's date row (default "As of"; e.g. "Printed")
    *
    * Returns the header element.
    */
@@ -636,7 +702,7 @@
       wrap.appendChild(el("dd", null, value));
       dl.appendChild(wrap);
     }
-    row("As of", formatToday());
+    row(m.dateLabel || "As of", formatToday());
     row("Filters", summariseFilters(m.filters) || "None (all records)");
     header.appendChild(dl);
 
@@ -673,6 +739,10 @@
     buildShareUrl: buildShareUrl,
     syncUrlState: syncUrlState,
     copyShareLink: copyShareLink,
+    stateFitsUrl: stateFitsUrl,
+    inspectUrlState: inspectUrlState,
+    URL_STATE_LIMIT: URL_STATE_LIMIT,
+    URL_DECODE_LIMIT: MAX_PARAM_LENGTH,
     // Toast
     showToast: showToast,
     // Dates & freshness

@@ -27,12 +27,23 @@
           <button type="button" class="filter-pill" id="export">Export CSV</button>
           <button type="button" class="filter-pill" id="print">Print A4 brief</button>
         </div>
+        <p class="hint share-note no-print">A share link carries your inputs and edited assumptions in the URL, so anyone with the link can read them.</p>
       </div>
+    </div>
+    <p class="error share-warning" id="share-warning" role="alert" hidden></p>
+    <div class="shared-bar no-print" id="shared-bar" hidden>
+      <p><strong>Shared view.</strong> You are looking at settings from a shared link. Edits you make here are kept for this visit only and are not saved in this browser, so your own saved edits are untouched.</p>
+      <div class="toolbar">
+        <button type="button" class="filter-pill" id="save-shared">Save shared edits as my local defaults</button>
+        <button type="button" class="filter-pill" id="return-local">Return to my local edits</button>
+      </div>
+      <p class="url-notice" id="url-notice" role="status" hidden></p>
     </div>
     <div class="banner">
       <p><strong>Indicative model, not a quote.</strong> Two kinds of input drive this page, and every figure is badged with which one it rests on.</p>
       <ul>
         <li><span class="prov prov-cited">Source-cited benchmark</span> Published figures: World Bank Remittance Prices Worldwide (<a href="https://remitroutes.com/blog/world-bank-remittance-cost-report-2026" target="_blank" rel="noopener noreferrer">Issue 54, Q3 2025</a>), retail remittance costs on US$200 transfers, shown as context only; <a href="https://www.bis.org/publications/working-paper-1385-competing-rails-crossborder-payments-banks-fintechs-and-stablecoins" target="_blank" rel="noopener noreferrer">BIS Working Paper 1385</a> (Oct 2026), retail bank-wire FX markups; and public disclosures on Singapore’s retail PayNow linkages from the <a href="https://abs.org.sg/docs/library/overview-of-all-e-payment-methods.pdf" target="_blank" rel="noopener noreferrer">Association of Banks in Singapore</a> (an industry association, not MAS) and a consumer guide, including the SGD 1,000 a day retail cap.</li>
+        <li><span class="prov prov-derived">Derived from cited range</span> Midpoints of cited ranges: the SWIFT retail spread of 335 bps (midpoint of the BIS 200–470 bps retail range) and the linkage spread of 90 bps (midpoint of the cited 30–150 bps bank FX spread).</li>
         <li><span class="prov prov-assumption">Editable institutional assumption</span> This page’s own uncited starting points: institutional FX spreads, fixed wire and network fees, FX rates, prefunding days, cost of funds, credit rates and cut-off times. None of these comes from BIS, the World Bank, ABS or MAS. Replace them with your own quotes.</li>
       </ul>
     </div>
@@ -74,12 +85,15 @@
         </div>
         <div class="field">
           <label for="submit">Submission time, sender local</label>
-          <input id="submit" type="time" value="10:00" autocomplete="off">
+          <input id="submit" type="time" value="10:00" autocomplete="off" aria-describedby="submit-zones">
+          <p class="hint" id="submit-zones"></p>
         </div>
         <fieldset class="field constraints-set">
           <legend class="field-label">Hard-disqualifying operating constraints</legend>
           <p class="hint">Pass or fail filters, applied before any cost comparison. No weights or sliders.</p>
           <div id="constraints"></div>
+          <label class="constraint constraint-sub" id="count-payments-wrap" hidden><input type="checkbox" id="count-payments"><span><strong>Count payment-services licences (e.g. MAS MPI, Japan FSA registration) as licensed issuers</strong>Off by default. A payment-services licence is not a dedicated stablecoin-issuer licence; with this on, a pass that rests on one says so.</span></label>
+          <p class="hint calendar-caveat">Business days and public holidays are not modelled: weekends and public holidays in either country are ignored by the cut-off check, and so are non-standard settlement calendars. Time zones use standard offsets; daylight saving is not modelled.</p>
         </fieldset>
       </div>
       <div class="elig">
@@ -114,7 +128,7 @@
         <div class="card wc-card">
           <h3>Working-capital formula by rail</h3>
           <ul id="wc-formulas"></ul>
-          <p class="hint">In-transit float is the days between debit and credit implied by the settlement time (T+1 to T+3 counts as 2 days; same-day as 0, or 1 if submitted after cut-off). Held days apply to stablecoin ramp balances, credit drawn at the ramp, or correspondent balances, depending on the model.</p>
+          <p class="hint">In-transit float is the days between debit and credit implied by the settlement time (T+1 to T+3 counts as 2 days; same-day as 0, or 1 if submitted after cut-off). Held days apply to stablecoin ramp balances, credit drawn at the ramp, or correspondent balances, depending on the model. Day count is ACT/365 for every currency; USD money markets often use ACT/360, which would raise a USD capital line by about 1.4%.</p>
         </div>
       </section>
     </div>
@@ -139,12 +153,13 @@
           <h3>How the starting values were set</h3>
           <ul>
             <li><strong>Same start in every corridor.</strong> The sources publish no spread for an individual corridor, so corridors differ at first only in which rails exist, their FX rates and their same-day assumptions. Replace the values with your own quotes to price one.</li>
-            <li><strong>SWIFT spread.</strong> Retail is the midpoint of 200–470 bps (BIS, cited). SME, Corporate and Treasury are the top, midpoint and bottom of a 30–120 bps working range (uncited assumption).</li>
+            <li><strong>SWIFT spread.</strong> Retail is 335 bps, the midpoint of 200–470 bps (BIS), so it is badged “Derived from cited range”. SME, Corporate and Treasury are the top, midpoint and bottom of a 30–120 bps working range (uncited assumption).</li>
             <li><strong>SWIFT same-day value.</strong> SWIFT gpi can credit the same day on major pairs if submitted before the bank’s cut-off. Same-day is assumed on SGD–HKD, SGD–USD, HKD–USD, JPY–USD and USD–AED, with a 12:00 cut-off; THB, INR, MYR and IDR start at T+1 to T+3 because of onshore currency restrictions. All editable; not stated in cited sources.</li>
             <li><strong>Stablecoin spread.</strong> SME, Corporate and Treasury are the top, midpoint and bottom of a 10–45 bps working range that already includes ramps (uncited). Retail has no figure, so it borrows the top.</li>
-            <li><strong>Linkage spread.</strong> 90 bps, the midpoint of the cited 30–150 bps bank FX spread.</li>
+            <li><strong>Linkage spread.</strong> 90 bps, the midpoint of the cited 30–150 bps bank FX spread, badged “Derived from cited range”.</li>
             <li><strong>Fixed fees.</strong> The SWIFT fee is USD 32.50, the midpoint of a USD 15–50 working range, and the stablecoin network fee USD 1. Both are converted to the sending currency at the editable USD rate.</li>
-            <li><strong>FX rates.</strong> Indicative round numbers set on 21 Dec 2026 to make conversions visible. They are not market quotes and come from no cited source.</li>
+            <li><strong>FX rates.</strong> Indicative round numbers set on 21 Dec 2026 to make conversions visible. They are not market quotes and come from no cited source. Where the receive currency is USD, the FX rate is always 1 ÷ the USD rate and editing either updates the other; on USD–AED the USD rate is fixed at 1.</li>
+            <li><strong>Time zones.</strong> Sender and beneficiary zones use standard offsets: SGT, MYT and HKT UTC+8, WIB and ICT UTC+7, IST UTC+5:30, JST UTC+9, GST UTC+4, and US Eastern assumed for the US dollar leg at EST UTC-5. Daylight saving is not modelled.</li>
             <li><strong>Profiles.</strong> Ticket sizes, payments a month and cost of funds for each profile are this page’s own institutional assumptions.</li>
           </ul>
         </div>
@@ -152,10 +167,11 @@
           <h3>What the sources say</h3>
           <ul>
             <li><strong>World Bank RPW, Issue 54, Q3 2025:</strong> sending US$200 costs 6.36% on average worldwide, 5.52% on the International MTO Index and 5.68% across the G20. Retail context only. <a href="https://remitroutes.com/blog/world-bank-remittance-cost-report-2026" target="_blank" rel="noopener noreferrer">RemitRoutes summary</a></li>
-            <li id="bis-note"><strong>BIS Working Paper 1385, 19 Oct 2026:</strong> retail bank FX markups run from about 200 to 470 bps in a small sample, before wire fees. Fintech MTOs have a median all-in cost of around US$40–60 on US$10,000 transfers across developed-market currency groups. <a href="https://www.bis.org/publications/working-paper-1385-competing-rails-crossborder-payments-banks-fintechs-and-stablecoins" target="_blank" rel="noopener noreferrer">BIS paper</a></li>
+            <li id="bis-note"><strong>BIS Working Paper 1385, 19 Oct 2026:</strong> retail bank FX markups run from about 200 to 470 bps in the retail sample, before wire fees. Fintech MTOs have a median all-in cost of around US$40–60 on US$10,000 transfers across developed-market currency groups. <a href="https://www.bis.org/publications/working-paper-1385-competing-rails-crossborder-payments-banks-fintechs-and-stablecoins" target="_blank" rel="noopener noreferrer">BIS paper</a></li>
             <li><strong>PayNow–PromptPay, PayNow–UPI and PayNow–DuitNow:</strong> a retail cap of SGD 1,000 a day, with the transfer fee often waived. The cap for each linkage was not separately verified. <a href="https://abs.org.sg/docs/library/overview-of-all-e-payment-methods.pdf" target="_blank" rel="noopener noreferrer">ABS overview</a>, <a href="https://dollarsandsense.sg/duitnow-promptpay-upi-guide-overseas-paynow-transfers/" target="_blank" rel="noopener noreferrer">Dollars and Sense guide</a></li>
+            <li><strong>Licensing:</strong> a MAS Major Payment Institution licence and Japan FSA fund transfer service provider registration are payment-services licensing, not dedicated stablecoin-issuer licences. Dedicated regimes are the HKMA Stablecoins Ordinance licence (first licences granted 10 Apr 2026, including Anchorpoint for HKDAP), MAS’s proposed single-currency stablecoin framework (still at consultation, P015-2026 of 1 Sep 2026), the US GENIUS Act licence for permitted payment stablecoin issuers (effective date 18 Jan 2027) and the CBUAE payment token regime. Circle’s MAS licence is reported, with no licensing register source cited. <a href="https://stablecoinrulebook.com/hong-kong-stablecoins-ordinance-first-licences/" target="_blank" rel="noopener noreferrer">HK licences</a>, <a href="https://www.mas.gov.sg/news/media-releases/2026/mas-consults-on-legislative-amendments-to-implement-stablecoin-regulatory-framework" target="_blank" rel="noopener noreferrer">MAS consultation</a></li>
             <li><strong>UAE:</strong> AED-pegged payment tokens are reserved to CBUAE licensees, and foreign-currency payment token issuers register with CBUAE for UAE payments. <a href="https://amlzone.com/blog/stablecoin-licence-uae" target="_blank" rel="noopener noreferrer">AML Zone guide</a></li>
-            <li><strong>Working ranges, not BIS findings:</strong> the 30–120 bps institutional wire spread, USD 15–50 wire fee, 10–45 bps stablecoin range and network fee under USD 1 do not appear in the BIS summary of the paper. They are badged as editable institutional assumptions.</li>
+            <li><strong>Working ranges, not BIS findings:</strong> the 30–120 bps institutional wire spread, USD 15–50 wire fee, 10–45 bps stablecoin range and network fee under USD 1 are not attributed to a specific source in the register. They are badged as editable institutional assumptions.</li>
           </ul>
         </div>
       </div>
@@ -173,12 +189,12 @@
   <footer class="source-footer" id="sources">
     <h2>Sources and methodology</h2>
     <p>Public sources retrieved on 21 Dec 2026. “Official” marks a regulator, standard-setter or industry body, “Issuer” marks the company concerned, and the rest are secondary.</p>
-    <p><strong>How eligibility works.</strong> Hard filters run first. Each rail faces pass or fail checks: does a direct linkage exist, is the amount within the cap, does it settle in time for your urgency, and, when you switch them on, the cut-off, weekend and licensed-issuer constraints. One failure rules a rail out. Nothing is scored or weighted, and every disqualified rail is listed with the exact reasons.</p>
-    <p><strong>How cost works.</strong> Transaction cost is the FX spread (plus any JIT add-on) and percentage fee applied to the amount, plus the fixed fee converted from its own currency to the sending currency. Working-capital cost is amount × (float days + held days) ÷ 365 × the model’s annual rate. All-in cost is the sum. Eligible rails are listed by all-in cost alone, and the verdict says when that order rests on uncited default assumptions.</p>
+    <p><strong>How eligibility works.</strong> Hard filters run first. Each rail faces pass or fail checks: does a direct linkage exist, is the amount within the cap, does it settle in time for your urgency, and, when you switch them on, the cut-off, weekend and licensed-issuer constraints. One failure rules a rail out. The cut-off check converts your submission time from the sender’s time zone to the beneficiary’s (standard offsets, daylight saving not modelled) before comparing it with the off-ramp cut-off on your submission date; the SWIFT same-day cut-off stays in sender local time. Business days and public holidays are not modelled. The licensed-issuer check passes a stablecoin rail only when every token leg’s issuer holds a dedicated stablecoin-issuer licence confirmed in the cited sources; payment-services licences (MAS MPI, Japan FSA registration) count only if you tick the opt-in, and the result then says the pass rests on a payment-services licence. Nothing is scored or weighted, and every disqualified rail is listed with the exact reasons.</p>
+    <p><strong>How cost works.</strong> Transaction cost is the FX spread (plus any JIT add-on) and percentage fee applied to the amount, plus the fixed fee converted from its own currency to the sending currency. Working-capital cost is amount × (float days + held days) ÷ 365 × the model’s annual rate (ACT/365 for every currency; USD money markets often use ACT/360). All-in cost is the sum. Eligible rails are listed by all-in cost alone, and the verdict says when that order rests on uncited default assumptions.</p>
     <div id="source-groups"></div>
     <details class="log" id="log">
       <summary>Activity log on this device</summary>
-      <p>This page records which rails were shown, filtered out or opened, and when you export a CSV, print a brief or copy a share link. The log stays in this browser’s local storage, holds the latest 200 entries and is never sent anywhere. Your edited assumptions are also kept in local storage, and are included in a share link only when you copy one.</p>
+      <p>This page records which rails were shown, filtered out or opened, and when you export a CSV, print a brief or copy a share link. The log stays in this browser’s local storage, holds the latest 200 entries and is never sent anywhere. Your edited assumptions are also kept in local storage, and are included in a share link only when you copy one. A page opened from a share link never writes to your saved edits unless you click “Save shared edits as my local defaults”.</p>
       <p id="log-count"></p>
       <ol id="log-list"></ol>
       <button type="button" class="text-button" id="log-clear">Clear log</button>

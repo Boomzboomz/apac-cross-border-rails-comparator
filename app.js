@@ -69,39 +69,104 @@
   /* ---------------------------------------------------------------- model */
 
   var CCY_NAMES = { SGD: "Singapore dollar", THB: "Thai baht", INR: "Indian rupee", MYR: "Malaysian ringgit", IDR: "Indonesian rupiah", HKD: "Hong Kong dollar", USD: "US dollar", JPY: "Japanese yen", AED: "UAE dirham", PHP: "Philippine peso" };
-  var MPI_USD = "USD token whose issuer the research register lists as holding a MAS Major Payment Institution licence: USDC (Circle), USDG (Paxos Digital Singapore) or XUSD (StraitsX)";
+  /* Licensing. Two different things, kept apart on purpose:
+     - "issuer": a dedicated stablecoin-issuer licence confirmed in the research register
+       (today only the HKMA Stablecoins Ordinance licences granted on 10 Apr 2026).
+     - "payments": payment-services licensing only (MAS Major Payment Institution licence;
+       Japan FSA fund transfer service provider registration). Not a stablecoin-issuer licence.
+     No cited primary licensing register confirms a dedicated Singapore stablecoin-issuer licence:
+     MAS's single-currency stablecoin framework is still at consultation (P015-2026, 1 Sep 2026). */
+  var GENIUS_DATE = "2027-01-18";
+  function geniusText() {
+    var n = U.daysUntil(GENIUS_DATE, new Date());
+    if (n === null) return "The US GENIUS Act licence regime for permitted payment stablecoin issuers (PPSI) has an effective date of 18 Jan 2027.";
+    return n > 0
+      ? "The US GENIUS Act licence regime for permitted payment stablecoin issuers (PPSI) takes effect on 18 Jan 2027 (in " + n + (n === 1 ? " day" : " days") + ")."
+      : "The US GENIUS Act licence regime for permitted payment stablecoin issuers (PPSI) has been in effect since 18 Jan 2027.";
+  }
+  var CIRCLE_MPI = "Reported; licensing register source not cited in current register.";
+  var LEGS = {
+    xsgd: { token: "XSGD", issuer: "StraitsX", kind: "payments", mas: true,
+      licence: "MAS Major Payment Institution licences (PS20200475, PS20200656, PS20200657, PS20200658)", src: ["xsgd"] },
+    usd: { token: "the US dollar token (USDC, USDG or XUSD)", issuer: "Circle, Paxos Digital Singapore or StraitsX", kind: "payments", mas: true,
+      licence: "MAS Major Payment Institution licences only. Paxos Digital Singapore (USDG) and StraitsX (XUSD) are listed as MPI entities; Circle’s MPI licence (USDC) is reported only (" + CIRCLE_MPI.charAt(0).toLowerCase() + CIRCLE_MPI.slice(1, -1) + ")",
+      extra: function () { return geniusText() + " The cited sources do not confirm a PPSI licence for any of these issuers."; }, src: ["usdg", "xusd", "regwatch"] },
+    hkdap: { token: "HKDAP", issuer: "Anchorpoint Financial Limited", kind: "issuer",
+      licence: "HKMA stablecoin-issuer licence under the Stablecoins Ordinance, granted 10 Apr 2026", src: ["hkRulebook"] },
+    jpyc: { token: "JPYC", issuer: "JPYC Inc.", kind: "payments",
+      licence: "registration with Japan’s FSA as a fund transfer service provider (18 Aug 2025) under the Payment Services Act", src: ["jpRoutes"] }
+  };
+  var LIC_KIND = { issuer: "dedicated stablecoin-issuer licence", payments: "payment-services licence only" };
+  var SG_SCS = "MAS’s single-currency stablecoin framework is still at consultation (P015-2026, 1 Sep 2026), so no cited primary licensing register confirms a dedicated Singapore stablecoin-issuer licence as of 21 Dec 2026.";
+  function legText(id) {
+    var l = LEGS[id];
+    return l.token + ", issued by " + l.issuer + ". Licensing cited: " + l.licence + ". " + (l.kind === "issuer" ? "This is a dedicated stablecoin-issuer licence." : "This is payment-services licensing, not a dedicated stablecoin-issuer licence.") + (l.extra ? " " + l.extra() : "");
+  }
+
+  // Time zones: standard offsets in minutes from UTC. Daylight saving is not modelled.
+  var ZONES = {
+    SGT: { off: 480, code: "SGT", utc: "UTC+8", name: "Singapore" },
+    MYT: { off: 480, code: "MYT", utc: "UTC+8", name: "Malaysia" },
+    WIB: { off: 420, code: "WIB", utc: "UTC+7", name: "Western Indonesia (Jakarta)" },
+    ICT: { off: 420, code: "ICT", utc: "UTC+7", name: "Thailand" },
+    IST: { off: 330, code: "IST", utc: "UTC+5:30", name: "India" },
+    HKT: { off: 480, code: "HKT", utc: "UTC+8", name: "Hong Kong" },
+    JST: { off: 540, code: "JST", utc: "UTC+9", name: "Japan" },
+    GST: { off: 240, code: "GST", utc: "UTC+4", name: "UAE" },
+    EST: { off: -300, code: "EST", utc: "UTC-5", name: "US Eastern, EST UTC-5 assumed, daylight saving not modelled" }
+  };
+  function zoneLabel(z) { return z.code + " (" + z.utc + ")"; }
+  function zoneLong(z) { return z.code === "EST" ? z.name : z.name + ", " + z.code + " " + z.utc; }
+  var CALENDAR_CAVEAT = "Business days and public holidays are not modelled: weekends and public holidays in either country are ignored by the cut-off check, and so are non-standard settlement calendars. Check both calendars before relying on a same-day result.";
 
   // fx: indicative 1 [from] = fx [to]; usd: indicative 1 USD = usd [from]. Both are editable assumptions, not quotes.
+  // Where the receive currency is USD, fx is not stored: it is always 1 / usd. Where the send currency is USD, usd is fixed at 1.
   // swiftDay: whether same-day SWIFT gpi value is assumed on this pair when submitted before cut-off (editable).
+  // legs: the token legs whose issuers the licensed-issuer filter checks. tz: [sender zone, beneficiary zone].
   var CORRIDORS = [
-    { id: "SGD-THB", from: "SGD", to: "THB", link: "PayNow–PromptPay", fx: 25.2, usd: 1.29, swiftDay: false,
+    { id: "SGD-THB", from: "SGD", to: "THB", link: "PayNow–PromptPay", fx: 25.2, usd: 1.29, swiftDay: false, tz: ["SGT", "ICT"],
       token: "XSGD covers the Singapore dollar leg. The cited sources name no regulated Thai baht stablecoin, so payout needs a conversion and a local off-ramp.", tokenSrc: ["xsgd"],
-      lic: { ok: true, text: "XSGD’s issuer, StraitsX, holds MAS Major Payment Institution licences. The baht leg is a fiat off-ramp, not a token." }, licSrc: ["xsgd"] },
-    { id: "SGD-INR", from: "SGD", to: "INR", link: "PayNow–UPI", fx: 68.5, usd: 1.29, swiftDay: false,
+      legs: ["xsgd"], licNote: "The baht leg is a fiat off-ramp, not a token." },
+    { id: "SGD-INR", from: "SGD", to: "INR", link: "PayNow–UPI", fx: 68.5, usd: 1.29, swiftDay: false, tz: ["SGT", "IST"],
       token: "XSGD covers the Singapore dollar leg. The cited sources name no regulated Indian rupee stablecoin, so payout needs a conversion and a local off-ramp.", tokenSrc: ["xsgd"],
-      lic: { ok: true, text: "XSGD’s issuer, StraitsX, holds MAS Major Payment Institution licences. The rupee leg is a fiat off-ramp, not a token." }, licSrc: ["xsgd"] },
-    { id: "SGD-MYR", from: "SGD", to: "MYR", link: "PayNow–DuitNow", fx: 3.27, usd: 1.29, swiftDay: false,
+      legs: ["xsgd"], licNote: "The rupee leg is a fiat off-ramp, not a token." },
+    { id: "SGD-MYR", from: "SGD", to: "MYR", link: "PayNow–DuitNow", fx: 3.27, usd: 1.29, swiftDay: false, tz: ["SGT", "MYT"],
       token: "XSGD covers the Singapore dollar leg. The cited sources name no regulated Malaysian ringgit stablecoin, so payout needs a conversion and a local off-ramp.", tokenSrc: ["xsgd"],
-      lic: { ok: true, text: "XSGD’s issuer, StraitsX, holds MAS Major Payment Institution licences. The ringgit leg is a fiat off-ramp, not a token." }, licSrc: ["xsgd"] },
-    { id: "SGD-IDR", from: "SGD", to: "IDR", link: null, fx: 12800, usd: 1.29, swiftDay: false,
+      legs: ["xsgd"], licNote: "The ringgit leg is a fiat off-ramp, not a token." },
+    { id: "SGD-IDR", from: "SGD", to: "IDR", link: null, fx: 12800, usd: 1.29, swiftDay: false, tz: ["SGT", "WIB"],
       token: "XSGD covers the Singapore dollar leg. The cited sources name no regulated Indonesian rupiah stablecoin, so payout needs a conversion and a local off-ramp.", tokenSrc: ["xsgd"],
-      lic: { ok: true, text: "XSGD’s issuer, StraitsX, holds MAS Major Payment Institution licences. The rupiah leg is a fiat off-ramp, not a token." }, licSrc: ["xsgd"] },
-    { id: "SGD-HKD", from: "SGD", to: "HKD", link: null, fx: 6.03, usd: 1.29, swiftDay: true,
+      legs: ["xsgd"], licNote: "The rupiah leg is a fiat off-ramp, not a token." },
+    { id: "SGD-HKD", from: "SGD", to: "HKD", link: null, fx: 6.03, usd: 1.29, swiftDay: true, tz: ["SGT", "HKT"],
       token: "XSGD to HKDAP. HKDAP’s issuer is HKMA-licensed and has been rolling out to institutions through Beta Access since 12 Aug 2026, so confirm access first.", tokenSrc: ["xsgd", "hkRulebook"],
-      lic: { ok: true, text: "XSGD (StraitsX, MAS Major Payment Institution licences) to HKDAP (Anchorpoint, HKMA licence granted 10 Apr 2026)." }, licSrc: ["xsgd", "hkRulebook"] },
-    { id: "SGD-USD", from: "SGD", to: "USD", link: null, fx: 0.7752, usd: 1.29, swiftDay: true,
-      token: "XSGD to a US dollar token such as USDC, XUSD or USDG. US issuers need a licence from 18 Jan 2027, when the GENIUS Act takes effect.", tokenSrc: ["xsgd", "usdg", "regwatch"],
-      lic: { ok: true, text: "XSGD (MAS Major Payment Institution licences) to a " + MPI_USD + ". No GENIUS Act PPSI licence exists before 18 Jan 2027." }, licSrc: ["xsgd", "usdg", "xusd", "regwatch"] },
-    { id: "HKD-USD", from: "HKD", to: "USD", link: null, fx: 0.1285, usd: 7.78, swiftDay: true,
+      legs: ["xsgd", "hkdap"] },
+    { id: "SGD-USD", from: "SGD", to: "USD", link: null, usd: 1.29, swiftDay: true, tz: ["SGT", "EST"],
+      token: "XSGD to a US dollar token such as USDC, XUSD or USDG.", tokenFn: function () { return " " + geniusText(); }, tokenSrc: ["xsgd", "usdg", "regwatch"],
+      legs: ["xsgd", "usd"] },
+    { id: "HKD-USD", from: "HKD", to: "USD", link: null, usd: 7.78, swiftDay: true, tz: ["HKT", "EST"],
       token: "HKDAP to USDC. HKDAP has been rolling out to institutions through Beta Access since 12 Aug 2026, so confirm access first.", tokenSrc: ["hkRulebook", "migration"],
-      lic: { ok: true, text: "HKDAP (Anchorpoint, HKMA licence) to a " + MPI_USD + "." }, licSrc: ["hkRulebook", "usdg"] },
-    { id: "JPY-USD", from: "JPY", to: "USD", link: null, fx: 0.006667, usd: 150, swiftDay: true,
+      legs: ["hkdap", "usd"] },
+    { id: "JPY-USD", from: "JPY", to: "USD", link: null, usd: 150, swiftDay: true, tz: ["JST", "EST"],
       token: "JPYC to USDC. JPYC’s issuer is an FSA-registered fund transfer service provider; a second exchange registered to distribute USDC in Aug 2026. The cited sources state no per-transfer limit, so confirm it with the issuer.", tokenSrc: ["jpRoutes", "achivx"],
-      lic: { ok: true, text: "JPYC (registered with Japan’s FSA as a fund transfer service provider, 18 Aug 2025) to a " + MPI_USD + "." }, licSrc: ["jpRoutes", "usdg"] },
-    { id: "USD-AED", from: "USD", to: "AED", link: null, fx: 3.6725, usd: 1, swiftDay: true,
+      legs: ["jpyc", "usd"] },
+    { id: "USD-AED", from: "USD", to: "AED", link: null, fx: 3.6725, usd: 1, swiftDay: true, tz: ["EST", "GST"],
       token: "A US dollar token such as USDC to an AED off-ramp. In the UAE, AED-pegged payment tokens are reserved to CBUAE licensees, and foreign-currency payment token issuers must register with CBUAE for UAE payments. VARA (Dubai) and ADGM (FSRA) run separate regimes for non-AED tokens.", tokenSrc: ["amlzone", "regalert"],
-      lic: { ok: false, text: "UAE payments need a payment token issuer registered with the Central Bank of the UAE. The cited sources do not state that any US dollar token’s issuer is CBUAE-registered, so this filter rules the rail out until you confirm it." }, licSrc: ["amlzone", "regalert"] }
+      legs: ["usd"], blocked: "UAE payments need a payment token issuer registered with the Central Bank of the UAE under its payment token regime. The cited sources do not state that any US dollar token’s issuer is CBUAE-registered, so this filter rules the rail out until you confirm it." }
   ];
+  function tokenText(c) { return c.token + (c.tokenFn ? c.tokenFn() : ""); }
+  function zonesOf(c) { return { from: ZONES[c.tz[0]], to: ZONES[c.tz[1]] }; }
+  function usdOf(c) { return c.from === "USD" ? 1 : val(c.id + ".usd"); }
+  function fxOf(c) { return c.to === "USD" ? 1 / usdOf(c) : val(c.id + ".fx"); }
+  function fxKey(c) { return c.to === "USD" ? c.id + ".usd" : c.id + ".fx"; }
+  // Licensing verdict for a corridor's token legs: "fail", "conditional" (payment-services only) or "pass".
+  function licensing(c) {
+    var legs = c.legs.map(function (id) { return LEGS[id]; });
+    var status = c.blocked ? "fail" : legs.some(function (l) { return l.kind !== "issuer"; }) ? "conditional" : "pass";
+    var src = c.legs.reduce(function (a, id) { return a.concat(LEGS[id].src); }, []);
+    var mas = legs.some(function (l) { return l.mas; });
+    return { status: status, legs: legs, text: (c.blocked ? c.blocked + " " : "") + c.legs.map(legText).join(" ") + (mas ? " " + SG_SCS : "") + (c.licNote ? " " + c.licNote : ""),
+      payments: legs.filter(function (l) { return l.kind === "payments"; }).map(function (l) { return l.token; }),
+      src: c.blocked ? ["amlzone", "regalert"].concat(src) : src };
+  }
 
   var PROFILES = [
     { id: "corp", name: "Corporate Treasurer", use: "supplier and treasury payments", band: [100000, 5000000],
@@ -122,9 +187,9 @@
       about: "Nostro, vostro or ramp balances are already held for other reasons, so the marginal cost is 0% by default. Cost = amount × (float days + days held) ÷ 365 × marginal rate." }
   ];
   var CONSTRAINTS = [
-    { id: "cutoff", name: "Cut-off time", about: "Funds must reach the beneficiary before the local business-day cut-off on the day you submit." },
-    { id: "weekend", name: "Weekend settlement", about: "The rail must settle at weekends and on public holidays, 24/7." },
-    { id: "licensed", name: "Licensed issuers only", about: "Stablecoin rails may only use tokens from licensed or registered issuers (HKMA licence, MAS Major Payment Institution licence, Japan FSA registration; GENIUS Act PPSI from 18 Jan 2027)." }
+    { id: "cutoff", name: "Cut-off time", about: "Funds must reach the beneficiary before the off-ramp or bank cut-off in the beneficiary’s local time, on your submission date. Your submission time is converted from the sender’s time zone to the beneficiary’s first. The SWIFT same-day cut-off is in sender local time." },
+    { id: "weekend", name: "Weekend settlement", about: "The rail must settle at weekends and on public holidays, 24/7. A stablecoin rail can pass on-chain, but weekend fiat crediting at the off-ramp is not stated in cited sources." },
+    { id: "licensed", name: "Licensed issuers only", about: "Every token leg of a stablecoin rail must come from an issuer whose dedicated stablecoin-issuer licence is confirmed in the cited sources. Today that means the HKMA Stablecoins Ordinance licence (Anchorpoint’s HKDAP, granted 10 Apr 2026). Payment-services licensing, such as a MAS Major Payment Institution licence or Japan FSA fund transfer service provider registration, does not count unless you tick the option below. MAS’s single-currency stablecoin framework is still at consultation (P015-2026). The UAE leg needs CBUAE payment token registration, which no cited source confirms for a US dollar token." }
   ];
 
   // Bands are measured in US dollar equivalent, so a yen or rupiah amount lands in the right band.
@@ -163,16 +228,16 @@
      cited = a default taken from a cited source; otherwise it is an editable institutional assumption. */
 
   var REG = {};
-  function reg(key, def, kind, opts) { REG[key] = { def: def, kind: kind, min: opts.min, max: opts.max, cited: !!opts.cited, label: opts.label }; }
+  function reg(key, def, kind, opts) { REG[key] = { def: def, kind: kind, min: opts.min, max: opts.max, cited: !!opts.cited, derived: !!opts.derived, label: opts.label }; }
   CORRIDORS.forEach(function (c) {
-    reg(c.id + ".swift.b1", 335, "railnum", { max: 10000, cited: true, label: "SWIFT retail spread, bps" });
+    reg(c.id + ".swift.b1", 335, "railnum", { max: 10000, derived: true, label: "SWIFT retail spread, bps" });
     reg(c.id + ".swift.b2", 120, "railnum", { max: 10000, label: "SWIFT SME spread, bps" });
     reg(c.id + ".swift.b3", 75, "railnum", { max: 10000, label: "SWIFT corporate spread, bps" });
     reg(c.id + ".swift.b4", 30, "railnum", { max: 10000, label: "SWIFT treasury spread, bps" });
     reg(c.id + ".swift.pct", 0, "railnum", { max: 10000, label: "SWIFT percentage fee, bps" });
     reg(c.id + ".swift.fixed", 32.5, "railnum", { max: 1e6, label: "SWIFT fixed wire fee, USD" });
     reg(c.id + ".swift.speed", c.swiftDay ? "day" : "t13", "speed", { cited: !c.swiftDay, label: "SWIFT settlement time" });
-    ["b1", "b2", "b3", "b4"].forEach(function (b) { reg(c.id + ".link." + b, c.link ? 90 : null, "railnum", { max: 10000, cited: !!c.link, label: "Linkage spread, bps" }); });
+    ["b1", "b2", "b3", "b4"].forEach(function (b) { reg(c.id + ".link." + b, c.link ? 90 : null, "railnum", { max: 10000, derived: !!c.link, label: "Linkage spread, bps" }); });
     reg(c.id + ".link.pct", c.link ? 0 : null, "railnum", { max: 10000, label: "Linkage percentage fee, bps" });
     reg(c.id + ".link.fixed", c.link ? 0 : null, "railnum", { max: 1e6, cited: !!c.link, label: "Linkage transfer fee, " + c.from });
     reg(c.id + ".link.speed", c.link ? "s60" : null, "speed", { cited: !!c.link, label: "Linkage settlement time" });
@@ -183,10 +248,12 @@
     reg(c.id + ".coin.pct", 0, "railnum", { max: 10000, label: "Stablecoin ramp fee, bps" });
     reg(c.id + ".coin.fixed", 1, "railnum", { max: 1e6, label: "Stablecoin network fee, USD" });
     reg(c.id + ".coin.speed", "s5m", "speed", { cited: true, label: "Stablecoin settlement time" });
-    reg(c.id + ".fx", c.fx, "num", { min: 1e-9, max: 1e7, label: "FX rate, 1 " + c.from + " in " + c.to });
-    reg(c.id + ".usd", c.usd, "num", { min: 1e-9, max: 1e7, label: "FX rate, 1 USD in " + c.from });
-    reg(c.id + ".swiftCut", "12:00", "time", { label: "SWIFT same-day cut-off (sender local time)" });
-    reg(c.id + ".rampCut", "16:00", "time", { label: "Stablecoin off-ramp fiat cut-off (beneficiary local time)" });
+    // Receive USD: fx is derived as 1 / usd and never stored. Send USD: usd is fixed at 1 (min = max = 1).
+    reg(c.id + ".fx", c.to === "USD" ? 1 / c.usd : c.fx, "num", { min: 1e-9, max: 1e7, label: "FX rate, 1 " + c.from + " in " + c.to });
+    reg(c.id + ".usd", c.from === "USD" ? 1 : c.usd, "num", c.from === "USD" ? { min: 1, max: 1, label: "FX rate, 1 USD in USD (fixed)" } : { min: 1e-9, max: 1e7, label: "FX rate, 1 USD in " + c.from });
+    var z = zonesOf(c);
+    reg(c.id + ".swiftCut", "12:00", "time", { label: "SWIFT same-day cut-off (sender local time, " + zoneLabel(z.from) + ")" });
+    reg(c.id + ".rampCut", "16:00", "time", { label: "Stablecoin off-ramp fiat cut-off (beneficiary local time, " + zoneLabel(z.to) + ")" });
   });
   PROFILES.forEach(function (p) {
     reg("cap." + p.id + ".freq", p.freq, "num", { min: 0, max: 10000, label: p.name + ": payments a month" });
@@ -214,6 +281,16 @@
     Object.keys(raw).forEach(function (k) {
       if (Object.prototype.hasOwnProperty.call(REG, k) && valid(k, raw[k]) && raw[k] !== REG[k].def) out[k] = raw[k];
     });
+    // FX consistency: where the receive currency is USD, fx is always 1 / usd, so a stored fx is
+    // turned into the matching usd (if no usd is given) and then dropped. Send-USD usd is fixed at 1
+    // by its validator, so any other value was already dropped above.
+    CORRIDORS.forEach(function (c) {
+      var fk = c.id + ".fx", uk = c.id + ".usd";
+      if (c.to !== "USD" || !Object.prototype.hasOwnProperty.call(out, fk)) return;
+      var u = 1 / out[fk];
+      if (!Object.prototype.hasOwnProperty.call(out, uk) && valid(uk, u) && u !== REG[uk].def) out[uk] = u;
+      delete out[fk];
+    });
     return out;
   }
 
@@ -224,18 +301,22 @@
   function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* storage blocked: work without it */ } }
   function drop(key) { try { localStorage.removeItem(key); } catch (e) { /* storage blocked */ } }
 
+  // edits is the working set. Outside shared view it mirrors localStorage EDIT_KEY. In shared view it
+  // holds the link's edits plus anything changed since, in session memory only: nothing is written to
+  // EDIT_KEY until the user clicks "Save shared edits as my local defaults".
   var edits = cleanEdits(load(EDIT_KEY));
   function isEdited(key) { return Object.prototype.hasOwnProperty.call(edits, key); }
   function val(key) { return isEdited(key) ? edits[key] : REG[key].def; }
+  function persist() { if (!sharedView) save(EDIT_KEY, edits); }
   function setVal(key, v) {
     if (v === REG[key].def) delete edits[key]; else edits[key] = v;
-    save(EDIT_KEY, edits);
+    persist();
   }
-  function prov(key) { return isEdited(key) ? "edited" : REG[key].cited ? "cited" : "assumption"; }
+  function prov(key) { return isEdited(key) ? "edited" : REG[key].cited ? "cited" : REG[key].derived ? "derived" : "assumption"; }
 
   /* ---------------------------------------------------------------- state */
 
-  var state = { profile: "corp", model: "wallet", corridor: "SGD-USD", amount: 250000, urgency: "sameday", submit: "10:00", constraints: [] };
+  var state = { profile: "corp", model: "wallet", corridor: "SGD-USD", amount: 250000, urgency: "sameday", submit: "10:00", constraints: [], countPayments: false };
   function on(id) { return state.constraints.indexOf(id) >= 0; }
 
   var MAX_AMOUNT = 1e11;
@@ -246,12 +327,20 @@
     return v >= 1 && v <= MAX_AMOUNT ? v : null;
   }
 
-  // Shared links override local edits for this visit. Everything is validated against fixed lists and ranges.
-  var URL_SCHEMA = { p: "string", m: "string", c: "string", a: "string", u: "string", t: "string", k: "array", e: "object" };
+  // Shared links override local edits for this visit only, in memory. Everything is validated against
+  // fixed lists and ranges. If the link's settings cannot be read, the page says so rather than dropping them silently.
+  var URL_SCHEMA = { p: "string", m: "string", c: "string", a: "string", u: "string", t: "string", k: "array", l: "boolean", e: "object" };
+  var shareWarning = "";
   var sharedView = (function () {
-    var s;
-    try { s = U.decodeUrlState({ schema: URL_SCHEMA, strict: true }); } catch (e) { return null; }
-    if (!s || !Object.keys(s).length) return null;
+    var s, check = U.inspectUrlState ? U.inspectUrlState() : { present: false, ok: true };
+    if (check.present && !check.ok) {
+      shareWarning = check.reason === "too-long"
+        ? "This shared link is too long to read (its settings are " + check.length.toLocaleString("en-GB") + " characters; the limit is " + check.limit.toLocaleString("en-GB") + "), so its edited assumptions were not loaded. Ask the sender for a shorter link or their CSV export."
+        : "This shared link’s settings are damaged or incomplete, so its edited assumptions were not loaded. Ask the sender for a fresh link.";
+    }
+    try { s = U.decodeUrlState({ schema: URL_SCHEMA, strict: true }); } catch (e) { s = null; }
+    if ((!s || !Object.keys(s).length) && !shareWarning) return null;
+    s = s || {};
     if (profile(s.p)) state.profile = s.p;
     if (model(s.m)) state.model = s.m;
     if (corridor(s.c)) state.corridor = s.c;
@@ -260,13 +349,17 @@
     var a = typeof s.a === "string" ? parseAmount(s.a) : null;
     state.amount = a !== null ? a : profile(state.profile).ticket[corridor(state.corridor).from];
     if (Array.isArray(s.k)) state.constraints = CONSTRAINTS.map(function (x) { return x.id; }).filter(function (id) { return s.k.indexOf(id) >= 0; });
+    state.countPayments = s.l === true && on("licensed");
+    var rawCount = s.e && typeof s.e === "object" && !Array.isArray(s.e) ? Object.keys(s.e).length : 0;
     edits = cleanEdits(s.e);
-    return { edits: Object.keys(edits).length };
+    var kept = Object.keys(edits).length;
+    if (!shareWarning && rawCount > kept) shareWarning = (rawCount - kept) + " value" + (rawCount - kept === 1 ? "" : "s") + " in this shared link failed validation or matched the default, and " + (rawCount - kept === 1 ? "was" : "were") + " ignored. Out-of-range values, a USD rate other than 1 on a USD-sent corridor, and stored FX rates on USD-receive corridors (which are derived from the USD rate) are not accepted.";
+    return { edits: kept };
   })();
   if (!sharedView) state.amount = profile(state.profile).ticket[corridor(state.corridor).from];
 
   function urlState() {
-    return { p: state.profile, m: state.model, c: state.corridor, a: state.amount === null ? "" : String(state.amount), u: state.urgency, t: state.submit, k: state.constraints.slice(), e: Object.keys(edits).length ? edits : null };
+    return { p: state.profile, m: state.model, c: state.corridor, a: state.amount === null ? "" : String(state.amount), u: state.urgency, t: state.submit, k: state.constraints.slice(), l: on("licensed") && state.countPayments ? true : null, e: Object.keys(edits).length ? edits : null };
   }
 
   /* ---------------------------------------------------------------- formatting */
@@ -279,18 +372,27 @@
   function pct(v) { return num(v, 2, 2) + "%"; }
   function pairName(c) { return c.from + " to " + c.to; }
   function toMin(t) { var p = t.split(":"); return +p[0] * 60 + +p[1]; }
-  function fmtMin(m) { var d = Math.floor(m / 1440), r = m % 1440; return String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0") + (d ? " the next day" : ""); }
+  function hhmm(m) { var r = ((m % 1440) + 1440) % 1440; return String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0"); }
+  function dayWord(m) { var d = Math.floor(m / 1440); return d === 0 ? "" : d === -1 ? " the previous day" : d === 1 ? " the next day" : d > 0 ? " " + d + " days later" : " " + (-d) + " days earlier"; }
+  // "06:00 GST (UTC+4) the previous day", with m in minutes from midnight of the sender's submission date.
+  function fmtZ(m, z) { return hhmm(m) + " " + zoneLabel(z) + dayWord(m); }
+  // Sender local minutes to beneficiary local minutes, both counted from midnight of the sender's date.
+  function toBeneficiary(c, m) { var z = zonesOf(c); return m + z.to.off - z.from.off; }
+  function submitLine(c, submitMin) {
+    var z = zonesOf(c);
+    return "Submitted " + hhmm(submitMin) + " " + zoneLabel(z.from) + " = " + fmtZ(toBeneficiary(c, submitMin), z.to);
+  }
   function link(id, text) {
     return '<a href="' + esc(SOURCES[id][3]) + '" target="_blank" rel="noopener noreferrer">' + esc(text || SOURCES[id][0]) + "</a>";
   }
   function cites(ids) { return ids.filter(function (v, i, a) { return a.indexOf(v) === i; }).map(function (i) { return link(i, CITE[i]); }).join(", "); }
   function bandFor(usdAmount) { return BANDS.filter(function (b) { return usdAmount >= b.from; }).pop(); }
-  var PROV_TEXT = { cited: "Source-cited benchmark", assumption: "Editable institutional assumption", edited: "Your edited input" };
+  var PROV_TEXT = { cited: "Source-cited benchmark", derived: "Derived from cited range", assumption: "Editable institutional assumption", edited: "Your edited input" };
   function provBadge(p) { return '<span class="prov prov-' + p + '">' + PROV_TEXT[p] + "</span>"; }
   // Combined provenance of several inputs: any uncited default makes the figure an assumption.
   function provOf(keys) {
     var ps = keys.map(prov);
-    return ps.indexOf("assumption") >= 0 ? "assumption" : ps.indexOf("edited") >= 0 ? "edited" : "cited";
+    return ps.indexOf("assumption") >= 0 ? "assumption" : ps.indexOf("edited") >= 0 ? "edited" : ps.indexOf("derived") >= 0 ? "derived" : "cited";
   }
 
   /* ---------------------------------------------------------------- capital model */
@@ -320,7 +422,7 @@
 
   function evaluate(c, r, amount, ctx) {
     ctx = ctx || state;
-    var usdRate = val(c.id + ".usd"), fxRate = val(c.id + ".fx"), usdAmt = amount / usdRate, band = bandFor(usdAmt), u = urgency(ctx.urgency);
+    var usdRate = usdOf(c), fxRate = fxOf(c), usdAmt = amount / usdRate, band = bandFor(usdAmt), u = urgency(ctx.urgency);
     var k = c.id + "." + r.id + ".";
     var spread = val(k + band.id), pctFee = val(k + "pct"), fixed = val(k + "fixed"), speed = val(k + "speed");
     var m = ctx.model, jit = m === "jit" && r.id === "coin";
@@ -338,8 +440,12 @@
         else out.notes.push("Within the SGD 1,000 a day retail cap on " + c.link + ", if nothing else has used it today.");
       }
       if (r.id === "coin" && cons.indexOf("licensed") >= 0) {
-        if (!c.lic.ok) fail("Issuer not confirmed licensed", c.lic.text);
-        else out.notes.push("Licensed issuers: " + c.lic.text);
+        var lic = licensing(c), countPay = !!ctx.countPayments;
+        out.licence = lic.status === "conditional" ? (countPay ? "payments-counted" : "payments-only") : lic.status;
+        if (lic.status === "fail") fail("Issuer not confirmed licensed", lic.text);
+        else if (lic.status === "conditional" && !countPay) fail("No stablecoin-issuer licence confirmed", "The only licensing cited for " + lic.payments.join(" and ") + " is payment-services licensing, and no dedicated stablecoin-issuer licence is confirmed in the cited sources. " + lic.text + " To count payment-services licences, tick the option under “Licensed issuers only”.");
+        else if (lic.status === "conditional") out.notes.push("Licensed issuers: passes only because you count payment-services licences. The pass for " + lic.payments.join(" and ") + " rests on a payment-services licence, not a dedicated stablecoin-issuer licence. " + lic.text);
+        else out.notes.push("Licensed issuers: every token leg has a dedicated stablecoin-issuer licence confirmed in the cited sources. " + lic.text);
       }
       var before = out.fails.length;
       if (!speed) fail("No settlement time", "No settlement time is set for this rail, so it cannot be checked against your urgency.");
@@ -347,31 +453,37 @@
         fail("Too slow", "Settles " + (speed === "t13" ? "T+1 to T+3" : SPEEDS[speed].toLowerCase()) + ", which misses " + u.phrase + "." +
           (r.id === "swift" && speed === "t13" && u.id === "sameday" ? " Same-day SWIFT gpi value is not assumed for " + c.to + ", a currency with onshore restrictions; if your bank offers it, change SWIFT’s settlement time in the assumptions." : ""));
       } else if (r.id === "swift" && speed === "day" && u.id === "sameday" && lateForCut) {
-        fail("Missed same-day cut-off", "Submitted at " + ctx.submit + ", after the " + val(c.id + ".swiftCut") + " same-day SWIFT cut-off assumed for " + pairName(c) + ", so value moves to the next business day.");
+        fail("Missed same-day cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zonesOf(c).from) + ", after the same-day SWIFT cut-off of " + val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + ", sender local time, assumed for " + pairName(c) + ", so value moves to the next business day.");
       } else if (jit && u.id === "minutes" && val("cap.jitHours") > 0) {
         fail("Too slow", "The just-in-time on-ramp waits about " + num(val("cap.jitHours"), 0, 1) + " hours for the fiat funding leg, which misses settlement within minutes.");
       } else {
         out.notes.push("Settlement (" + SPEEDS[speed].toLowerCase() + ") meets " + u.phrase + "." +
-          (r.id === "swift" && speed === "day" ? " Same-day value assumes SWIFT gpi on a major pair, submitted before the " + val(c.id + ".swiftCut") + " cut-off (editable assumption; " + GAP.toLowerCase() + ")." : ""));
+          (r.id === "swift" && speed === "day" ? " Same-day value assumes SWIFT gpi on a major pair, submitted before the " + val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " cut-off, sender local time (editable assumption; " + GAP.toLowerCase() + ")." : ""));
       }
       timingFailed = out.fails.length > before;
       if (cons.indexOf("cutoff") >= 0 && speed) {
+        var zz = zonesOf(c), sCut = val(c.id + ".swiftCut") + " " + zoneLabel(zz.from);
         if (r.id === "swift" && timingFailed) {
           out.notes.push("Cut-off filter: see the settlement-time reason above.");
         } else if (r.id === "swift") {
           if (speed !== "day") fail("Misses cut-off", "SWIFT on " + pairName(c) + " is set to " + SPEEDS[speed] + ", so funds cannot reach the beneficiary before today’s local cut-off.");
-          else if (lateForCut) fail("Misses cut-off", "Submitted at " + ctx.submit + ", after the " + val(c.id + ".swiftCut") + " same-day SWIFT cut-off, so funds land next business day.");
-          else out.notes.push("Submitted before the " + val(c.id + ".swiftCut") + " same-day cut-off, so funds should land today (editable assumption).");
+          else if (lateForCut) fail("Misses cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds land next business day.");
+          else out.notes.push("Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", before the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds should land today (editable assumption).");
         } else if (r.id === "coin") {
-          var done = submit + (jit ? Math.round(val("cap.jitHours") * 60) : 0) + 5;
-          if (done > rampCut) fail("Misses cut-off", "Fiat credit at the off-ramp would finish around " + fmtMin(done) + (jit ? ", after the JIT funding leg," : "") + " which is after the " + val(c.id + ".rampCut") + " off-ramp cut-off (editable assumption; " + GAP.toLowerCase() + ").");
-          else out.notes.push("Fiat credit by about " + fmtMin(done) + ", before the " + val(c.id + ".rampCut") + " off-ramp cut-off (editable assumption).");
+          // Convert the sender's submission time to the beneficiary's clock first, then add the JIT funding leg and on-chain time.
+          var benSubmit = toBeneficiary(c, submit);
+          var done = benSubmit + (jit ? Math.round(val("cap.jitHours") * 60) : 0) + 5;
+          var rCut = val(c.id + ".rampCut") + " " + zoneLabel(zz.to);
+          var how = submitLine(c, submit) + (jit ? "; after the " + num(val("cap.jitHours"), 0, 1) + "-hour JIT funding leg and about 5 minutes on-chain" : "; after about 5 minutes on-chain") + ", fiat credit at the off-ramp would finish around " + fmtZ(done, zz.to);
+          if (done > rampCut) fail("Misses cut-off", how + ", which is after the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption; " + GAP.toLowerCase() + ").");
+          else out.notes.push(how + ", before the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption)." + (done < 0 ? " It reaches the off-ramp on the beneficiary’s previous calendar day, so the test is the off-ramp’s next cut-off, which falls on your submission date." : ""));
         } else out.notes.push("Instant 24/7, so no cut-off applies.");
+        if (r.id !== "link") out.notes.push(CALENDAR_CAVEAT);
       }
       if (cons.indexOf("weekend") >= 0) {
         if (r.id === "swift") fail("No weekend settlement", "Correspondent banking settles on the business days of the banks involved, so weekend and public-holiday settlement is not available.");
         else if (r.id === "coin" && (m === "jit" || m === "credit")) fail("No weekend settlement", "The " + model(m).name.toLowerCase() + " model needs a bank funding leg (" + (m === "jit" ? "a fiat transfer into the on-ramp" : "a credit drawdown") + ") that runs in bank hours. Switch to a prefunded wallet or existing balances to settle at weekends.");
-        else if (r.id === "coin") out.notes.push("On-chain settlement runs 24/7 from a balance already held. Whether the beneficiary’s off-ramp credits fiat at weekends is " + GAP.toLowerCase() + ", so confirm it or pay out in tokens.");
+        else if (r.id === "coin") { out.weekendCaveat = true; out.notes.push("On-chain settlement runs 24/7 from a balance already held. Whether the beneficiary’s off-ramp credits fiat at weekends is " + GAP.toLowerCase() + ", so confirm it or pay out in tokens."); }
         else out.notes.push("Runs 24/7, including weekends.");
       }
     }
@@ -393,7 +505,7 @@
         monthly: total * val("cap." + ctx.profile + ".freq"), freq: val("cap." + ctx.profile + ".freq"),
         prov: {
           spread: prov(k + band.id), pct: prov(k + "pct"), fixed: provOf([k + "fixed"].concat(ccyFee === "USD" && c.from !== "USD" ? [c.id + ".usd"] : [])),
-          jit: prov("cap.jitBps"), wc: provOf(wc.keys), fx: prov(c.id + ".fx"),
+          jit: prov("cap.jitBps"), wc: provOf(wc.keys), fx: prov(fxKey(c)),
           total: provOf(costKeys.concat(wc.keys))
         },
         keys: costKeys.concat(wc.keys)
@@ -415,7 +527,7 @@
     if (r.id === "link") return c.link
       ? ["The SGD 1,000 a day retail cap rules out institutional tickets unless wholesale linkages arrive, for example through Project Nexus.", "The bank’s FX spread still applies even when the transfer fee is waived.", "Merchant QR payments price differently: HitPay discloses about 1.0% FX markup plus a merchant fee."]
       : ["There is no direct linkage to price, so use one of the other rails or a fintech transfer operator.", "The linkages that do exist carry a SGD 1,000 a day retail cap, so they suit small personal transfers rather than institutional tickets."];
-    return ["BIS Working Paper 1385 finds that liquidity between US dollar stablecoins and non-US currencies is generally very thin, which can widen the spread.", "The on-chain fee is negligible, but BIS notes that conversion, trading and withdrawal fees at the on-ramp and off-ramp can add substantially to the total.", c.token];
+    return ["BIS Working Paper 1385 finds that liquidity between US dollar stablecoins and non-US currencies is generally very thin, which can widen the spread.", "The on-chain fee is negligible, but BIS notes that conversion, trading and withdrawal fees at the on-ramp and off-ramp can add substantially to the total.", tokenText(c)];
   }
   function railName(c, r) { return r.id === "link" && c.link ? c.link + " linkage" : r.name; }
   // Sentence form: "the regulated stablecoin corridor", "the PayNow–UPI linkage", "SWIFT correspondent banking".
@@ -436,13 +548,20 @@
     var u = urgency(state.urgency), p = profile(state.profile), m = model(state.model);
     return amountText(state.amount, c.from) + " to " + c.to + ", " + p.name + ", " + m.name.toLowerCase() + ", " + u.phrase;
   }
+  function verdictCaveats(pass) {
+    var coin = pass.filter(function (x) { return x.rail.id === "coin"; })[0], out = [];
+    if (!coin) return "";
+    if (coin.weekendCaveat) out.push("The stablecoin corridor is eligible at weekends subject to unverified weekend fiat crediting at the off-ramp, which is not stated in cited sources: confirm it or pay out in tokens.");
+    if (coin.licence === "payments-counted") out.push("It passes “Licensed issuers only” only because you chose to count payment-services licences; no dedicated stablecoin-issuer licence is confirmed for " + licensing(coin.corridor).payments.join(" and ") + ".");
+    return out.length ? ' <span class="verdict-caveat">' + esc(out.join(" ")) + "</span>" : "";
+  }
   function verdictHtml(c, results) {
     var lead = esc(contextLine(c)) + ": ";
     var pass = results.filter(function (x) { return x.pass; });
     if (!pass.length) return lead + "no rail passes every hard filter. Open “Disqualified rails” to see exactly why each was ruled out.";
     lead += pass.length + " of 3 rails " + (pass.length === 1 ? "passes" : "pass") + " every hard filter. ";
-    var order = ranked(results), standIn = pass.filter(function (x) { return x.standIn; })[0];
-    if (!order.length) return lead + (standIn ? "The stablecoin working range covers institutional tickets only, so there is no reliable cost for this size." : "None has a complete set of cost inputs.");
+    var order = ranked(results), standIn = pass.filter(function (x) { return x.standIn; })[0], cav = verdictCaveats(pass);
+    if (!order.length) return lead + esc(standIn ? "The stablecoin working range covers institutional tickets only, so there is no reliable cost for this size." : "None has a complete set of cost inputs.") + cav;
     var a = order[0], b = order[1], pa = a.cost.prov.total, basis;
     var fig = money(a.cost.total, c.from) + " (" + bps(a.cost.totalBps) + ", including " + money(a.cost.wc.cost, c.from) + " working capital)";
     var s;
@@ -453,9 +572,10 @@
       var uncited = a.cost.keys.concat(b ? b.cost.keys : []).filter(function (k2, i, arr) { return arr.indexOf(k2) === i && prov(k2) === "assumption"; }).map(function (k2) { return REG[k2].label.replace(/^[^:]+: /, ""); });
       basis = provBadge("assumption") + " This ranking rests on uncited default assumptions (" + esc(uncited.slice(0, 4).join("; ") + (uncited.length > 4 ? "; and " + (uncited.length - 4) + " more" : "")) + "). It is not a quote or a lowest-cost finding: replace them with your own quotes before relying on it.";
     } else if (pa === "edited") basis = provBadge("edited") + " Based on your edited inputs and source-cited benchmarks. Still indicative, not a quote.";
+    else if (pa === "derived") basis = provBadge("derived") + " Based on source-cited benchmarks and midpoints derived from cited ranges. Still indicative, not a quote.";
     else basis = provBadge("cited") + " Based on source-cited benchmarks only. Still indicative, not a quote.";
     if (standIn) s += " The stablecoin corridor is left out of this ordering because its working range covers institutional tickets only.";
-    return lead + esc(s) + ' <span class="verdict-basis">' + basis + "</span>";
+    return lead + esc(s) + cav + ' <span class="verdict-basis">' + basis + "</span>";
   }
 
   function statusBadge(x) { return x.pass ? '<span class="badge badge-live">Passes all hard filters</span>' : '<span class="badge badge-adverse">' + esc(x.fails[0].tag) + "</span>"; }
@@ -587,7 +707,7 @@
   }
 
   function renderInputsSummary(c) {
-    var p = profile(state.profile), usdRate = val(c.id + ".usd");
+    var p = profile(state.profile), usdRate = usdOf(c);
     var usdAmt = state.amount === null ? null : state.amount / usdRate;
     // Amount hint: currency, USD equivalent and the profile band (a note, not a filter).
     if (usdAmt !== null) {
@@ -595,33 +715,47 @@
       $("amount-hint").textContent = "In " + c.from + " (" + CCY_NAMES[c.from] + "), the sending currency. About " + money(usdAmt, "USD") + (c.from === "USD" ? "" : " at 1 USD = " + rate(usdRate) + " " + c.from) + ". " +
         p.name + " band: " + bandText(p) + (inBand ? "." : ". This ticket is outside it; results are still shown.");
     }
-    var fx = val(c.id + ".fx");
+    var fx = fxOf(c), z = zonesOf(c);
     $("fx-pair").textContent = "1 " + c.from + " =";
     $("fx-to").textContent = c.to;
     $("usd-to").textContent = c.from;
     $("fx-rate").dataset.key = c.id + ".fx"; $("fx-usd").dataset.key = c.id + ".usd";
-    if (document.activeElement !== $("fx-rate")) $("fx-rate").value = fx;
-    if (document.activeElement !== $("fx-usd")) $("fx-usd").value = usdRate;
+    if (document.activeElement !== $("fx-rate")) $("fx-rate").value = Number(fx.toPrecision(8));
+    if (document.activeElement !== $("fx-usd")) $("fx-usd").value = Number(usdRate.toPrecision(8));
     $("fx-usd").disabled = c.from === "USD";
     $("fx-usd-row").hidden = c.from === "USD";
     $("fx-hint").textContent = (state.amount !== null ? "Gross receive estimate before costs: " + money(state.amount * fx, c.to) + ". " : "") +
-      (c.from === "USD" ? "USD-denominated fees need no conversion on this corridor." : "USD-denominated fixed fees (such as the SWIFT wire fee) convert to " + c.from + " at the USD rate.");
+      (c.from === "USD" ? "The USD rate is fixed at 1 on a USD-sent corridor, so USD-denominated fees need no conversion." :
+        c.to === "USD" ? "The two rates are linked: 1 " + c.from + " = 1 ÷ (USD rate) USD, so editing either one updates the other. USD-denominated fixed fees (such as the SWIFT wire fee) convert to " + c.from + " at the USD rate." :
+        "USD-denominated fixed fees (such as the SWIFT wire fee) convert to " + c.from + " at the USD rate. Together the two rates imply 1 USD ≈ " + rate(usdRate * fx) + " " + c.to + ".");
+    $("submit-zones").textContent = "Sender: " + zoneLong(z.from) + ". Beneficiary: " + zoneLong(z.to) + ". " + submitLine(c, toMin(state.submit)) + ". Standard offsets; daylight saving is not modelled.";
+    $("count-payments-wrap").hidden = !on("licensed");
+    $("count-payments").checked = state.countPayments;
     $("profile-hint").textContent = p.name + ": " + p.use + ". Default ticket " + amountText(p.ticket[c.from], c.from) + ", band " + bandText(p) + ", " + num(val("cap." + p.id + ".freq"), 0, 1) + " payments a month, " + pct(val("cap." + p.id + ".cof")) + " cost of funds. All editable assumptions.";
     $("model-hint").textContent = model(state.model).about;
     $("print-inputs").innerHTML = printSummary(c);
   }
   function bandText(p) { return money(p.band[0], "USD").replace(".00", "") + (p.band[1] ? "–" + num(p.band[1], 0, 0) : "+") + " equivalent"; }
-  function constraintText() { return state.constraints.length ? state.constraints.map(function (id) { return CONSTRAINTS.filter(function (x) { return x.id === id; })[0].name; }).join(", ") : "None"; }
+  var COUNT_PAYMENTS_LABEL = "Count payment-services licences (e.g. MAS MPI, Japan FSA registration) as licensed issuers";
+  function constraintText() {
+    return state.constraints.length ? state.constraints.map(function (id) {
+      var n = CONSTRAINTS.filter(function (x) { return x.id === id; })[0].name;
+      return id === "licensed" ? n + (state.countPayments ? " (payment-services licences counted: on)" : " (dedicated stablecoin-issuer licences only; payment-services licences counted: off)") : n;
+    }).join(", ") : "None";
+  }
   function printSummary(c) {
     var rows = [
       ["Profile", profile(state.profile).name + " (" + profile(state.profile).use + ")"],
       ["Ticket", state.amount === null ? "Not set" : amountText(state.amount, c.from)],
-      ["Corridor and FX", pairName(c) + ", 1 " + c.from + " = " + rate(val(c.id + ".fx")) + " " + c.to + (c.from === "USD" ? "" : "; 1 USD = " + rate(val(c.id + ".usd")) + " " + c.from) + " (indicative editable assumptions)"],
+      ["Corridor and FX", pairName(c) + ", 1 " + c.from + " = " + rate(fxOf(c)) + " " + c.to + (c.from === "USD" ? "" : "; 1 USD = " + rate(usdOf(c)) + " " + c.from) + " (indicative editable assumptions" + (c.to === "USD" ? "; the FX rate is 1 ÷ the USD rate" : "") + ")"],
       ["Prefunding model", model(state.model).name + ". " + model(state.model).about],
       ["Capital assumptions", "Cost of funds " + pct(val("cap." + state.profile + ".cof")) + "; days held " + num(val("cap.prefundDays"), 0, 1) + "; JIT add-on " + bps(val("cap.jitBps")) + " and " + num(val("cap.jitHours"), 0, 1) + " h; credit line " + pct(val("cap.creditRate")) + " for " + num(val("cap.creditDays"), 0, 1) + " days; existing balances " + pct(val("cap.nostroRate"))],
-      ["Urgency and timing", urgency(state.urgency).name + "; submitted " + state.submit + "; SWIFT same-day cut-off " + val(c.id + ".swiftCut") + "; off-ramp cut-off " + val(c.id + ".rampCut")],
+      ["Urgency and timing", urgency(state.urgency).name + "; " + submitLine(c, toMin(state.submit)) + "; SWIFT same-day cut-off " + val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " (sender local time); off-ramp cut-off " + val(c.id + ".rampCut") + " " + zoneLabel(zonesOf(c).to) + " (beneficiary local time). Standard offsets; daylight saving not modelled" + (c.tz.indexOf("EST") >= 0 ? "; US Eastern assumed for the US dollar leg" : "")],
       ["Hard filters", constraintText()],
-      ["Edited values", Object.keys(edits).length ? Object.keys(edits).length + " (shown as “Your edited input”)" : "None: every figure is a source-cited benchmark or an editable institutional assumption"]
+      ["Calendar caveat", CALENDAR_CAVEAT],
+      ["Licensing basis", on("licensed") ? (state.countPayments ? "Payment-services licences (MAS MPI, Japan FSA registration) are counted as licensed issuers by your choice. They are not dedicated stablecoin-issuer licences." : "Only dedicated stablecoin-issuer licences confirmed in the cited sources count (HKMA Stablecoins Ordinance licence). Payment-services licences do not count.") + " " + geniusText() : "Licensed-issuer filter off"],
+      ["Edited values", Object.keys(edits).length ? Object.keys(edits).length + " (shown as “Your edited input”)" + (sharedView ? ", from a shared view and not saved in this browser" : "") : "None: every figure is a source-cited benchmark, a midpoint derived from a cited range or an editable institutional assumption"],
+      ["Day count", "Working capital uses ACT/365 for every currency. USD money markets often use ACT/360, which would raise the USD capital line by about 1.4%."]
     ];
     return "<h2>Inputs and assumptions in this brief</h2><dl>" + rows.map(function (r) { return "<div><dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd></div>"; }).join("") + "</dl>";
   }
@@ -654,8 +788,7 @@
     renderBreakdown(c, results);
     renderChart(c, results);
     markEdits();
-    // Keep the address bar in step only when the page was opened from a shared link, so a reload shows the same view.
-    if (sharedView) U.syncUrlState(urlState());
+    syncSharedUrl();
     return results;
   }
 
@@ -692,8 +825,8 @@
       ["cap.creditRate", "Credit line annual rate, %", "Credit line model"],
       ["cap.creditDays", "Days drawn at the ramp", "Credit line model, stablecoin rail"],
       ["cap.nostroRate", "Marginal cost of existing balances, %", "Existing-balances model"],
-      [c.id + ".swiftCut", "SWIFT same-day cut-off, " + c.from + " sender local time", "Same-day urgency and cut-off filter"],
-      [c.id + ".rampCut", "Off-ramp fiat cut-off, " + c.to + " beneficiary local time", "Cut-off filter, stablecoin rail"]
+      [c.id + ".swiftCut", "SWIFT same-day cut-off, sender local time, " + zoneLabel(zonesOf(c).from), "Same-day urgency and cut-off filter"],
+      [c.id + ".rampCut", "Off-ramp fiat cut-off, beneficiary local time, " + zoneLabel(zonesOf(c).to), "Cut-off filter, stablecoin rail. Your submission time is converted to " + zonesOf(c).to.code + " first."]
     ];
     $("cap-grid").innerHTML = capFields.map(function (f) {
       return '<div class="cap-field"><label>' + esc(f[1]) + inputHtml(f[0], f[1]) + '</label><span class="hint">' + esc(f[2]) + "</span>" + provBadge(prov(f[0])) + "</div>";
@@ -701,11 +834,15 @@
     markEdits();
   }
   function markEdits() {
-    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(state.amount / val(state.corridor + ".usd")).id;
-    [].forEach.call(document.querySelectorAll("[data-key]"), function (el) { el.classList.toggle("is-edited", isEdited(el.dataset.key)); });
+    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(state.amount / usdOf(corridor(state.corridor))).id;
+    var cur = corridor(state.corridor);
+    [].forEach.call(document.querySelectorAll("[data-key]"), function (el) { el.classList.toggle("is-edited", isEdited(el.id === "fx-rate" ? fxKey(cur) : el.dataset.key)); });
     [].forEach.call(document.querySelectorAll("#assume-table [data-band]"), function (el) { el.classList.toggle("in-use", el.dataset.band === band); });
-    $("edit-count").textContent = n ? n + (n === 1 ? " value" : " values") + " edited" + (sharedView && !savedSinceShare ? " (from the shared link)" : ", saved in this browser and included in share links") : "All values are at their defaults";
+    $("edit-count").textContent = sharedView
+      ? (n ? n + (n === 1 ? " value" : " values") + " edited in this shared view, held for this visit only and not saved in this browser" : "Shared view: all values at their defaults. Your own saved edits are untouched.")
+      : (n ? n + (n === 1 ? " value" : " values") + " edited, saved in this browser and included in share links" : "All values are at their defaults");
     $("reset").disabled = !n;
+    renderSharedBar();
   }
 
   /* ---------------------------------------------------------------- interaction log */
@@ -746,38 +883,38 @@
 
   function flagsFor(x) {
     if (!x.cost) return "";
-    var keys = x.cost.keys.concat([x.corridor.id + ".fx"]).filter(function (k, i, a) { return a.indexOf(k) === i; });
+    var keys = x.cost.keys.concat([fxKey(x.corridor)]).filter(function (k, i, a) { return a.indexOf(k) === i; });
     return keys.map(function (k) { return REG[k].label + ": " + PROV_TEXT[prov(k)]; }).join("; ");
   }
   function exportCsv() {
     var cur = corridor(state.corridor);
-    var curUsd = state.amount / val(cur.id + ".usd");
+    var curUsd = state.amount / usdOf(cur);
     var rows = [];
     CORRIDORS.forEach(function (c) {
-      var same = c.from === cur.from, amt = same ? state.amount : Math.round(curUsd * val(c.id + ".usd") * 100) / 100;
+      var same = c.from === cur.from, amt = same ? state.amount : Math.round(curUsd * usdOf(c) * 100) / 100;
       var res = RAILS.map(function (r) { return evaluate(c, r, amt); }), order = ranked(res);
       res.forEach(function (x) {
         var k = x.cost;
-        rows.push([AS_OF, profile(state.profile).name, model(state.model).name, c.id, c.from, c.to, val(c.id + ".fx"), c.from === "USD" ? 1 : val(c.id + ".usd"),
-          amt, Math.round(amt / val(c.id + ".usd") * 100) / 100, c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
-          urgency(state.urgency).name, state.submit, constraintText(), val(c.id + ".swiftCut"), val(c.id + ".rampCut"),
+        rows.push([AS_OF, profile(state.profile).name, model(state.model).name, c.id, c.from, c.to, fxOf(c), usdOf(c),
+          amt, Math.round(amt / usdOf(c) * 100) / 100, c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
+          urgency(state.urgency).name, submitLine(c, toMin(state.submit)), constraintText(), on("licensed") ? (state.countPayments ? "Yes" : "No") : "Filter off", val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " (sender local)", val(c.id + ".rampCut") + " " + zoneLabel(zonesOf(c).to) + " (beneficiary local)",
           railName(c, x.rail), x.pass ? "Eligible" : "Disqualified", x.fails.map(function (f) { return f.tag + ": " + f.text; }).join(" | "), x.notes.join(" | "),
           x.speed ? SPEEDS[x.speed] : GAP,
           k ? k.spreadBps : "", k ? r2(k.spreadAmt) : "", k ? k.jitBps : "", k ? r2(k.jitAmt) : "", k ? k.pctBps : "", k ? r2(k.pctAmt) : "",
           k ? k.fixedCcy + " " + k.fixedOrig : "", k ? r2(k.fixedAmt) : "", k ? r2(k.tx) : "",
           k ? k.wc.rateLabel + " " + k.wc.rate + "%" : "", k ? k.wc.floatDays : "", k ? k.wc.held : "", k ? k.wc.formula : "", k ? r2(k.wc.cost) : "",
           k ? r2(k.total) : "", k ? Math.round(k.totalBps * 10) / 10 : "", k ? r2(k.receive) : "", k ? r2(k.monthly) : "",
-          order.indexOf(x) >= 0 ? order.indexOf(x) + 1 : "", k ? PROV_TEXT[k.prov.total] : "", flagsFor(x)]);
+          order.indexOf(x) >= 0 ? order.indexOf(x) + 1 : "", k ? PROV_TEXT[k.prov.total] : "", flagsFor(x), CALENDAR_CAVEAT, "ACT/365 for every currency (USD money markets often use ACT/360)"]);
       });
     });
     var headers = ["As of", "Profile", "Prefunding model", "Corridor", "Send currency", "Receive currency", "FX rate (1 send = x receive, indicative assumption)", "USD rate (1 USD = x send, indicative assumption)",
-      "Amount (send currency)", "Amount (USD equivalent)", "Amount basis", "Urgency", "Submission time", "Hard filters active", "SWIFT same-day cut-off", "Off-ramp cut-off",
+      "Amount (send currency)", "Amount (USD equivalent)", "Amount basis", "Urgency", "Submission time (sender local = converted beneficiary local; standard offsets, daylight saving not modelled)", "Hard filters active", "Payment-services licences counted as licensed issuers", "SWIFT same-day cut-off", "Off-ramp cut-off",
       "Rail", "Eligibility", "Disqualification reasons", "Eligibility notes", "Settlement time",
       "FX spread (bps)", "FX spread (send ccy)", "JIT add-on (bps)", "JIT add-on (send ccy)", "Ramp or % fee (bps)", "Ramp or % fee (send ccy)",
       "Fixed fee (fee currency)", "Fixed fee (send ccy)", "Transaction cost (send ccy)",
       "Working-capital rate", "Float days", "Held days", "Working-capital formula", "Working-capital cost (send ccy)",
       "All-in cost (send ccy)", "All-in cost (bps)", "Receive estimate (receive ccy)", "Monthly cost at profile frequency (send ccy)",
-      "Cost order among eligible (no weights)", "Basis of all-in figure", "Assumption flags"];
+      "Cost order among eligible (no weights)", "Basis of all-in figure", "Assumption flags", "Calendar caveat", "Day count"];
     U.downloadCsv("apac-rails-comparator-" + AS_OF + "-" + state.profile + "-" + state.model + ".csv", headers, rows);
     U.showToast("CSV exported: " + rows.length + " rows across " + CORRIDORS.length + " corridors", "success");
     log("exported", "CSV, " + rows.length + " rows, " + state.profile + ", " + state.model);
@@ -790,8 +927,9 @@
       kicker: "External Engine · APAC cross-border rails",
       title: "Cross-border rails brief: " + pairName(c),
       subtitle: state.amount === null ? "" : amountText(state.amount, c.from) + " · " + profile(state.profile).name + " · " + model(state.model).name,
-      filters: { Corridor: pairName(c), Ticket: state.amount === null ? "" : amountText(state.amount, c.from), Urgency: urgency(state.urgency).name, "Submitted": state.submit, "Hard filters": constraintText(), "Data as of": U.formatDate(AS_OF) },
-      scope: "Indicative model, not a quote and not advice. Figures badged “Editable institutional assumption” are this page’s own uncited starting points; “Source-cited benchmark” figures come from the sources listed. FX rates are indicative assumptions.",
+      dateLabel: "Printed",
+      filters: { Corridor: pairName(c), Ticket: state.amount === null ? "" : amountText(state.amount, c.from), Urgency: urgency(state.urgency).name, "Submitted": submitLine(c, toMin(state.submit)), "Hard filters": constraintText(), "Data as of": U.formatDate(AS_OF) },
+      scope: "Indicative model, not a quote and not advice. Figures badged “Editable institutional assumption” are this page’s own uncited starting points; “Source-cited benchmark” figures come from the sources listed, and “Derived from cited range” figures are midpoints of cited ranges. FX rates are indicative assumptions. " + CALENDAR_CAVEAT,
       source: "APAC Cross-Border Rails Comparator · Public sources as of " + U.formatDate(AS_OF),
       print: doPrint
     };
@@ -860,23 +998,75 @@
     update();
   }
 
-  var savedSinceShare = false;
   function onEdit(el) {
     var key = el.dataset.key; if (!key || !REG[key]) return;
     var d = REG[key], raw = el.value, v;
     if (d.kind === "speed") v = raw === "" ? null : raw;
     else if (d.kind === "time") v = raw;
     else v = raw === "" ? (d.kind === "railnum" ? null : NaN) : parseFloat(raw);
-    var bad = (el.validity && el.validity.badInput) || !valid(key, v);
+    // Linked FX: on a USD-receive corridor the FX rate is stored as its USD-rate reciprocal.
+    var c = corridor(key.split(".")[0]), linked = c && key === c.id + ".fx" && c.to === "USD";
+    var bad = (el.validity && el.validity.badInput) || !valid(key, v) || (linked && !valid(c.id + ".usd", 1 / v));
     el.setAttribute("aria-invalid", String(bad));
     $("assume-error").hidden = !document.querySelector('[data-key][aria-invalid="true"]');
     if (bad) return;
-    setVal(key, v);
-    savedSinceShare = true;
+    if (linked) setVal(c.id + ".usd", 1 / v); else setVal(key, v);
     var badge = el.parentNode.querySelector(".prov");
-    if (badge) badge.outerHTML = provBadge(prov(key));
+    if (badge) badge.outerHTML = provBadge(prov(linked ? c.id + ".usd" : key));
     update();
   }
+
+  // Shared view keeps the address bar in step, so a reload shows the same view. If the edited state no
+  // longer fits a link, the stale state is removed from the address bar (a reload would otherwise show the
+  // older shared settings) and a visible notice says so. This never writes to localStorage.
+  var urlDropped = null;
+  function syncSharedUrl() {
+    if (!sharedView) return;
+    var st = urlState(), fit = U.stateFitsUrl(st, U.URL_STATE_LIMIT);
+    if (fit.fits) {
+      U.syncUrlState(st);
+      if (urlDropped) { urlDropped = null; renderSharedBar(); }
+      return;
+    }
+    var first = !urlDropped;
+    urlDropped = { length: fit.length, limit: fit.limit };
+    if (location.search) { try { history.replaceState(history.state, "", location.pathname); } catch (e) { /* file:// in some browsers */ } }
+    renderSharedBar();
+    if (first) U.showToast("Your shared-view settings are now too long for a link, so they were removed from the address bar. Reloading would open your own saved edits, not this view.", "warn");
+  }
+  // Shared view: a bar with the two ways out, plus a visible warning when the link's settings were not loaded.
+  function renderSharedBar() {
+    $("shared-bar").hidden = !sharedView;
+    $("share-warning").hidden = !shareWarning;
+    $("share-warning").textContent = shareWarning ? "Shared settings not loaded. " + shareWarning : "";
+    var n = $("url-notice");
+    n.hidden = !(sharedView && urlDropped);
+    n.textContent = sharedView && urlDropped
+      ? "Not in the address bar. These settings need " + urlDropped.length.toLocaleString("en-GB") + " characters and a link holds " + urlDropped.limit.toLocaleString("en-GB") + ", so they were removed from the address bar. Reloading this page now opens your own saved edits, not this shared view. To keep these settings, save them as your local defaults, export a CSV, or reset some edits until they fit again."
+      : "";
+  }
+  function leaveSharedView() {
+    sharedView = null;
+    shareWarning = "";
+    urlDropped = null;
+    try { history.replaceState(history.state, "", location.pathname); } catch (e) { /* file:// in some browsers */ }
+  }
+  $("save-shared").addEventListener("click", function () {
+    save(EDIT_KEY, edits);
+    var n = Object.keys(edits).length;
+    leaveSharedView();
+    renderAssumptions(); update();
+    U.showToast("Saved " + n + " shared value" + (n === 1 ? "" : "s") + " as your local defaults. Further edits now save in this browser.", "success");
+    log("adopted", "Shared edits saved as local defaults, " + n + " values");
+  });
+  $("return-local").addEventListener("click", function () {
+    edits = cleanEdits(load(EDIT_KEY));
+    leaveSharedView();
+    state.countPayments = false;
+    $("assume-error").hidden = true;
+    renderAssumptions(); update();
+    U.showToast("Back to your own saved edits (" + Object.keys(edits).length + "). The shared settings were discarded.", "info");
+  });
 
   $("corridor").addEventListener("change", function () { setCorridor(this.value); });
   $("assume-corridor").addEventListener("change", function () { setCorridor(this.value); });
@@ -891,8 +1081,10 @@
   $("urgency").addEventListener("click", function (e) { var b = e.target.closest("button"); if (!b) return; state.urgency = b.dataset.urgency; update(); });
   $("constraints").addEventListener("change", function () {
     state.constraints = [].filter.call(document.querySelectorAll("#constraints input"), function (el) { return el.checked; }).map(function (el) { return el.value; });
+    if (!on("licensed")) state.countPayments = false;
     update();
   });
+  $("count-payments").addEventListener("change", function () { state.countPayments = this.checked && on("licensed"); update(); });
   $("submit").addEventListener("change", function () {
     var ok = TIME_RE.test(this.value);
     this.setAttribute("aria-invalid", String(!ok));
@@ -904,18 +1096,27 @@
   $("assume").addEventListener("change", function (e) { if (e.target.tagName === "SELECT") onEdit(e.target); });
   $("cap-grid").addEventListener("input", function (e) { onEdit(e.target); });
   $("reset").addEventListener("click", function () {
-    edits = {}; drop(EDIT_KEY); savedSinceShare = true; $("assume-error").hidden = true; renderAssumptions(); update();
-    $("edit-count").textContent = "All values reset to their defaults";
+    // In shared view, reset clears only the in-memory shared edits; the user's saved local edits stay untouched.
+    edits = {}; if (!sharedView) drop(EDIT_KEY); $("assume-error").hidden = true; renderAssumptions(); update();
+    $("edit-count").textContent = sharedView ? "Shared view reset to defaults. Your own saved edits are untouched." : "All values reset to their defaults";
     $("assume-corridor").focus();
   });
 
   $("share").addEventListener("click", function () {
-    var url = U.buildShareUrl(urlState());
-    if (url.length > 8000) { U.showToast("Too many edits to fit in a link. Export CSV instead.", "warn"); return; }
-    U.copyShareLink(urlState(), this);
+    // Check against exactly what the decoder accepts (with a safety margin), and refuse rather than copy a link that would open without its edits.
+    var st = urlState(), fit = U.stateFitsUrl(st, U.URL_STATE_LIMIT);
+    if (!fit.fits) {
+      U.showToast("Link not copied: your settings need " + fit.length.toLocaleString("en-GB") + " characters and a share link holds " + fit.limit.toLocaleString("en-GB") + ". Reset some edits or export a CSV instead.", "warn");
+      log("share refused", "Too long, " + fit.length + " characters");
+      return;
+    }
+    U.copyShareLink(st, this, { limit: U.URL_STATE_LIMIT, successMessage: "Share link copied. It carries your inputs and " + Object.keys(edits).length + " edited assumption" + (Object.keys(edits).length === 1 ? "" : "s") + " in the URL." });
     log("shared", "Share link, " + state.corridor + ", " + Object.keys(edits).length + " edited values");
   });
-  $("export").addEventListener("click", exportCsv);
+  $("export").addEventListener("click", function () {
+    if (state.amount === null) { U.showToast("Enter a valid ticket size before exporting the CSV.", "warn"); $("amount").focus(); return; }
+    exportCsv();
+  });
   $("print").addEventListener("click", function () {
     beforePrint();
     log("printed", "A4 brief, " + state.corridor);
@@ -950,5 +1151,6 @@
   $("amount-label").textContent = "Ticket size, " + corridor(state.corridor).from;
   renderAssumptions();
   update();
-  if (sharedView) U.showToast("Shared view loaded" + (sharedView.edits ? " with " + sharedView.edits + " edited values. Your own saved edits are paused until you edit or reset." : "."), "info");
+  if (sharedView && !shareWarning) U.showToast("Shared view loaded" + (sharedView.edits ? " with " + sharedView.edits + " edited values" : "") + ". Edits here are kept for this visit only; your own saved edits are untouched.", "info");
+  else if (shareWarning) U.showToast("Shared settings not loaded in full. See the warning at the top of the page.", "warn");
 })();
