@@ -203,6 +203,8 @@ summary { cursor: pointer; }
   .rail-card details { display: none; }
   .assume-table input, .cap-field input, .assume-table select { border: 0; box-shadow: none; padding: 0; min-height: 0; background: none; }
   .print-inputs { margin-bottom: 4mm; }
+  /* Never print the activity log: it holds earlier tickets, corridors, profiles and filters. */
+  #log, .log { display: none !important; }
 }
 
 /* Re-review fixes: derived provenance, shared view, licence opt-in, caveats */

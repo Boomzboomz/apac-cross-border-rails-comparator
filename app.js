@@ -206,6 +206,15 @@
   ];
   var SPEEDS = { s60: "Under 60 seconds, 24/7", s5m: "Under 5 minutes on-chain, 24/7", day: "Same business day if submitted before cut-off", t13: "T+1 to T+3", d25: "2 to 5 days" };
   var FLOAT_DAYS = { s60: 0, s5m: 0, day: 0, t13: 2, d25: 3.5 };
+  // Every timing decision and description is derived from the selected speed. Instant speeds run 24/7 and
+  // take the minutes below; "day" settles the same business day only before the rail's cut-off (SWIFT:
+  // sender-local same-day cut-off; stablecoin: beneficiary-local off-ramp cut-off); t13 and d25 are multi-day,
+  // business days only. Each rail offers only the speeds this logic can check: no linkage cut-off is
+  // modelled, so the linkage has no "day" option, and SWIFT is never instant 24/7.
+  var INSTANT_MINS = { s60: 1, s5m: 5 }, INSTANT_TEXT = { s60: "up to a minute", s5m: "about 5 minutes" };
+  var RAIL_SPEEDS = { swift: ["day", "t13", "d25"], link: ["s60", "s5m", "t13", "d25"], coin: ["s60", "s5m", "day", "t13", "d25"] };
+  function isInstant(speed) { return Object.prototype.hasOwnProperty.call(INSTANT_MINS, speed); }
+  function speedText(speed) { return speed === "t13" ? "T+1 to T+3" : SPEEDS[speed].toLowerCase(); }
   var LINK_CAP = 1000; // SGD a day, retail
 
   var RAILS = [
@@ -228,7 +237,7 @@
      cited = a default taken from a cited source; otherwise it is an editable institutional assumption. */
 
   var REG = {};
-  function reg(key, def, kind, opts) { REG[key] = { def: def, kind: kind, min: opts.min, max: opts.max, cited: !!opts.cited, derived: !!opts.derived, label: opts.label }; }
+  function reg(key, def, kind, opts) { REG[key] = { def: def, kind: kind, min: opts.min, max: opts.max, cited: !!opts.cited, derived: !!opts.derived, label: opts.label, rail: opts.rail }; }
   CORRIDORS.forEach(function (c) {
     reg(c.id + ".swift.b1", 335, "railnum", { max: 10000, derived: true, label: "SWIFT retail spread, bps" });
     reg(c.id + ".swift.b2", 120, "railnum", { max: 10000, label: "SWIFT SME spread, bps" });
@@ -236,18 +245,18 @@
     reg(c.id + ".swift.b4", 30, "railnum", { max: 10000, label: "SWIFT treasury spread, bps" });
     reg(c.id + ".swift.pct", 0, "railnum", { max: 10000, label: "SWIFT percentage fee, bps" });
     reg(c.id + ".swift.fixed", 32.5, "railnum", { max: 1e6, label: "SWIFT fixed wire fee, USD" });
-    reg(c.id + ".swift.speed", c.swiftDay ? "day" : "t13", "speed", { cited: !c.swiftDay, label: "SWIFT settlement time" });
+    reg(c.id + ".swift.speed", c.swiftDay ? "day" : "t13", "speed", { cited: !c.swiftDay, label: "SWIFT settlement time", rail: "swift" });
     ["b1", "b2", "b3", "b4"].forEach(function (b) { reg(c.id + ".link." + b, c.link ? 90 : null, "railnum", { max: 10000, derived: !!c.link, label: "Linkage spread, bps" }); });
     reg(c.id + ".link.pct", c.link ? 0 : null, "railnum", { max: 10000, label: "Linkage percentage fee, bps" });
     reg(c.id + ".link.fixed", c.link ? 0 : null, "railnum", { max: 1e6, cited: !!c.link, label: "Linkage transfer fee, " + c.from });
-    reg(c.id + ".link.speed", c.link ? "s60" : null, "speed", { cited: !!c.link, label: "Linkage settlement time" });
+    reg(c.id + ".link.speed", c.link ? "s60" : null, "speed", { cited: !!c.link, label: "Linkage settlement time", rail: "link" });
     reg(c.id + ".coin.b1", 45, "railnum", { max: 10000, label: "Stablecoin retail spread, bps" });
     reg(c.id + ".coin.b2", 45, "railnum", { max: 10000, label: "Stablecoin SME spread, bps" });
     reg(c.id + ".coin.b3", 27.5, "railnum", { max: 10000, label: "Stablecoin corporate spread, bps" });
     reg(c.id + ".coin.b4", 10, "railnum", { max: 10000, label: "Stablecoin treasury spread, bps" });
     reg(c.id + ".coin.pct", 0, "railnum", { max: 10000, label: "Stablecoin ramp fee, bps" });
     reg(c.id + ".coin.fixed", 1, "railnum", { max: 1e6, label: "Stablecoin network fee, USD" });
-    reg(c.id + ".coin.speed", "s5m", "speed", { cited: true, label: "Stablecoin settlement time" });
+    reg(c.id + ".coin.speed", "s5m", "speed", { cited: true, label: "Stablecoin settlement time", rail: "coin" });
     // Receive USD: fx is derived as 1 / usd and never stored. Send USD: usd is fixed at 1 (min = max = 1).
     reg(c.id + ".fx", c.to === "USD" ? 1 / c.usd : c.fx, "num", { min: 1e-9, max: 1e7, label: "FX rate, 1 " + c.from + " in " + c.to });
     reg(c.id + ".usd", c.from === "USD" ? 1 : c.usd, "num", c.from === "USD" ? { min: 1, max: 1, label: "FX rate, 1 USD in USD (fixed)" } : { min: 1e-9, max: 1e7, label: "FX rate, 1 USD in " + c.from });
@@ -271,7 +280,7 @@
     var d = REG[key];
     if (!d) return false;
     if (d.kind === "time") return typeof v === "string" && TIME_RE.test(v);
-    if (d.kind === "speed") return v === null || (typeof v === "string" && Object.prototype.hasOwnProperty.call(SPEEDS, v));
+    if (d.kind === "speed") return v === null || (typeof v === "string" && Object.prototype.hasOwnProperty.call(SPEEDS, v) && RAIL_SPEEDS[d.rail].indexOf(v) >= 0);
     if (d.kind === "railnum" && v === null) return true;
     return typeof v === "number" && isFinite(v) && v >= (d.min || 0) && v <= d.max;
   }
@@ -298,8 +307,11 @@
 
   var LOG_KEY = "apac-rails-comparator-log", EDIT_KEY = "apac-rails-comparator-edits-v2";
   function load(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
-  function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* storage blocked: work without it */ } }
-  function drop(key) { try { localStorage.removeItem(key); } catch (e) { /* storage blocked */ } }
+  // save and drop report whether the write actually happened (false when storage is blocked or full).
+  function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function drop(key) { try { localStorage.removeItem(key); return true; } catch (e) { return false; } }
+  var STORAGE_HELP = "This browser blocked saving (site storage may be full or disabled). Allow site data or free up storage and try again, or export a CSV to keep your figures.";
+  var storageFailed = false;
 
   // edits is the working set. Outside shared view it mirrors localStorage EDIT_KEY. In shared view it
   // holds the link's edits plus anything changed since, in session memory only: nothing is written to
@@ -307,7 +319,13 @@
   var edits = cleanEdits(load(EDIT_KEY));
   function isEdited(key) { return Object.prototype.hasOwnProperty.call(edits, key); }
   function val(key) { return isEdited(key) ? edits[key] : REG[key].def; }
-  function persist() { if (!sharedView) save(EDIT_KEY, edits); }
+  function persist() {
+    if (sharedView) return true;
+    var ok = save(EDIT_KEY, edits);
+    if (!ok && !storageFailed) U.showToast("Edit not saved. " + STORAGE_HELP + " It applies for this visit only.", "error");
+    storageFailed = !ok;
+    return ok;
+  }
   function setVal(key, v) {
     if (v === REG[key].def) delete edits[key]; else edits[key] = v;
     persist();
@@ -320,10 +338,15 @@
   function on(id) { return state.constraints.indexOf(id) >= 0; }
 
   var MAX_AMOUNT = 1e11;
+  // Plain digits, or digits grouped in threes by commas, then an optional decimal point and up to two
+  // decimals. The original text is checked before any comma is removed, so "1,50" or "1,2,3" is an error,
+  // never a different amount.
+  var AMOUNT_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/;
   function parseAmount(s) {
-    s = String(s).replace(/[,\s]/g, "");
-    if (!/^\d+(\.\d{0,2})?$/.test(s)) return null;
-    var v = parseFloat(s);
+    if (typeof s !== "string" && typeof s !== "number") return null;
+    s = String(s).trim();
+    if (!AMOUNT_RE.test(s)) return null;
+    var v = Number(s.replace(/,/g, ""));
     return v >= 1 && v <= MAX_AMOUNT ? v : null;
   }
 
@@ -332,29 +355,63 @@
   var URL_SCHEMA = { p: "string", m: "string", c: "string", a: "string", u: "string", t: "string", k: "array", l: "boolean", e: "object" };
   var shareWarning = "";
   var sharedView = (function () {
-    var s, check = U.inspectUrlState ? U.inspectUrlState() : { present: false, ok: true };
+    var s, raw, check = U.inspectUrlState ? U.inspectUrlState() : { present: false, ok: true };
     if (check.present && !check.ok) {
       shareWarning = check.reason === "too-long"
         ? "This shared link is too long to read (its settings are " + check.length.toLocaleString("en-GB") + " characters; the limit is " + check.limit.toLocaleString("en-GB") + "), so its edited assumptions were not loaded. Ask the sender for a shorter link or their CSV export."
         : "This shared link’s settings are damaged or incomplete, so its edited assumptions were not loaded. Ask the sender for a fresh link.";
     }
     try { s = U.decodeUrlState({ schema: URL_SCHEMA, strict: true }); } catch (e) { s = null; }
-    if ((!s || !Object.keys(s).length) && !shareWarning) return null;
-    s = s || {};
-    if (profile(s.p)) state.profile = s.p;
-    if (model(s.m)) state.model = s.m;
-    if (corridor(s.c)) state.corridor = s.c;
-    if (urgency(s.u)) state.urgency = s.u;
-    if (typeof s.t === "string" && TIME_RE.test(s.t)) state.submit = s.t;
+    // The untyped decode shows every field the link supplied, including ones the typed decode dropped,
+    // so each rejected value can be reported instead of silently replaced by a default.
+    try { raw = U.decodeUrlState(); } catch (e) { raw = null; }
+    s = s || {}; raw = raw || {};
+    var supplied = Object.keys(raw), known = supplied.filter(function (k) { return Object.prototype.hasOwnProperty.call(URL_SCHEMA, k); });
+    if (!known.length && !shareWarning) return null;
+    var rejected = [];
+    function has(k) { return Object.prototype.hasOwnProperty.call(raw, k); }
+    function show(v) { var t = Array.isArray(v) ? v.join(",") : typeof v === "object" ? JSON.stringify(v) : String(v); return "“" + (t.length > 40 ? t.slice(0, 40) + "…" : t) + "”"; }
+    if (has("p")) { if (profile(s.p)) state.profile = s.p; else rejected.push("profile " + show(raw.p) + " is not recognised, so " + profile(state.profile).name + " is shown"); }
+    if (has("m")) { if (model(s.m)) state.model = s.m; else rejected.push("prefunding model " + show(raw.m) + " is not recognised, so " + model(state.model).name.toLowerCase() + " is shown"); }
+    var corridorOk = true;
+    if (has("c")) { if (corridor(s.c)) state.corridor = s.c; else { corridorOk = false; rejected.push("corridor " + show(raw.c) + " is not recognised, so " + pairName(corridor(state.corridor)) + " is shown"); } }
+    if (has("u")) { if (urgency(s.u)) state.urgency = s.u; else rejected.push("urgency " + show(raw.u) + " is not recognised, so " + urgency(state.urgency).name.toLowerCase() + " is shown"); }
+    if (has("t")) { if (typeof s.t === "string" && TIME_RE.test(s.t)) state.submit = s.t; else rejected.push("submission time " + show(raw.t) + " is not a valid HH:MM time, so " + state.submit + " is shown"); }
+    // A rejected or missing ticket is never replaced by a default: the comparison waits for a valid amount.
     var a = typeof s.a === "string" ? parseAmount(s.a) : null;
-    state.amount = a !== null ? a : profile(state.profile).ticket[corridor(state.corridor).from];
-    if (Array.isArray(s.k)) state.constraints = CONSTRAINTS.map(function (x) { return x.id; }).filter(function (id) { return s.k.indexOf(id) >= 0; });
+    if (!has("a")) {
+      if (known.length) { state.amount = null; rejected.push("the link has no ticket size, so enter one to compare the rails"); }
+      else state.amount = profile(state.profile).ticket[corridor(state.corridor).from];
+    } else if (a === null) {
+      state.amount = null;
+      rejected.push("ticket size " + show(raw.a) + " is not a valid amount (1 to 100,000,000,000, at most two decimals, commas only as thousands separators), so no comparison is shown until you enter one");
+    } else if (!corridorOk) {
+      state.amount = null;
+      rejected.push("the ticket size was not applied because its currency depends on the unrecognised corridor, so enter one to compare the rails");
+    } else state.amount = a;
+    if (has("k")) {
+      var ids = CONSTRAINTS.map(function (x) { return x.id; });
+      if (!Array.isArray(s.k)) rejected.push("hard filters " + show(raw.k) + " could not be read, so no hard filter from the link is applied. Tick the sender’s filters yourself");
+      else {
+        var bad = s.k.filter(function (id) { return ids.indexOf(id) < 0; });
+        state.constraints = ids.filter(function (id) { return s.k.indexOf(id) >= 0; });
+        if (bad.length) rejected.push("hard filter" + (bad.length === 1 ? " " : "s ") + bad.map(show).join(", ") + (bad.length === 1 ? " is" : " are") + " not recognised and could not be applied, so this comparison may pass rails the sender meant to rule out. Tick the sender’s filters yourself");
+      }
+    }
+    if (has("l")) {
+      if (typeof s.l !== "boolean") rejected.push("the “count payment-services licences” setting " + show(raw.l) + " could not be read, so it is off");
+      else if (s.l && !on("licensed")) rejected.push("“count payment-services licences” was ignored because “Licensed issuers only” is not on");
+    }
     state.countPayments = s.l === true && on("licensed");
+    if (has("e") && !(s.e && typeof s.e === "object" && !Array.isArray(s.e))) rejected.push("the edited assumptions could not be read, so defaults are shown");
     var rawCount = s.e && typeof s.e === "object" && !Array.isArray(s.e) ? Object.keys(s.e).length : 0;
     edits = cleanEdits(s.e);
     var kept = Object.keys(edits).length;
-    if (!shareWarning && rawCount > kept) shareWarning = (rawCount - kept) + " value" + (rawCount - kept === 1 ? "" : "s") + " in this shared link failed validation or matched the default, and " + (rawCount - kept === 1 ? "was" : "were") + " ignored. Out-of-range values, a USD rate other than 1 on a USD-sent corridor, and stored FX rates on USD-receive corridors (which are derived from the USD rate) are not accepted.";
-    return { edits: kept };
+    if (rawCount > kept) rejected.push((rawCount - kept) + " edited value" + (rawCount - kept === 1 ? "" : "s") + " failed validation or matched the default, and " + (rawCount - kept === 1 ? "was" : "were") + " ignored. Out-of-range values, settlement times a rail does not support, a USD rate other than 1 on a USD-sent corridor, and stored FX rates on USD-receive corridors (which are derived from the USD rate) are not accepted");
+    var unknown = supplied.filter(function (k) { return !Object.prototype.hasOwnProperty.call(URL_SCHEMA, k); });
+    if (unknown.length) rejected.push("unrecognised setting" + (unknown.length === 1 ? " " : "s ") + unknown.map(show).join(", ") + (unknown.length === 1 ? " was" : " were") + " ignored");
+    if (rejected.length) shareWarning = (shareWarning ? shareWarning + " " : "") + "Rejected from this link: " + rejected.join("; ") + ".";
+    return { edits: kept, rejected: rejected.length };
   })();
   if (!sharedView) state.amount = profile(state.profile).ticket[corridor(state.corridor).from];
 
@@ -386,6 +443,10 @@
     return '<a href="' + esc(SOURCES[id][3]) + '" target="_blank" rel="noopener noreferrer">' + esc(text || SOURCES[id][0]) + "</a>";
   }
   function cites(ids) { return ids.filter(function (v, i, a) { return a.indexOf(v) === i; }).map(function (i) { return link(i, CITE[i]); }).join(", "); }
+  // USD equivalent rounded to the cent, exactly as displayed. Pricing bands, profile bands and the highlighted
+  // band column all compare this one value, so SGD 110,000 at 1 USD = 1.10 SGD is USD 100,000.00 everywhere
+  // (raw division gives 99,999.99999999999, which would fall into the band below).
+  function usdEquiv(amount, usdRate) { return Math.round(amount / usdRate * 100) / 100; }
   function bandFor(usdAmount) { return BANDS.filter(function (b) { return usdAmount >= b.from; }).pop(); }
   var PROV_TEXT = { cited: "Source-cited benchmark", derived: "Derived from cited range", assumption: "Editable institutional assumption", edited: "Your edited input" };
   function provBadge(p) { return '<span class="prov prov-' + p + '">' + PROV_TEXT[p] + "</span>"; }
@@ -420,16 +481,45 @@
      Layer 1 only: every gate is pass or fail. Nothing is weighted or scored. Eligible rails are then
      ordered by modelled all-in cost alone. */
 
+  // When the rail completes, from the selected speed alone, whether or not the optional cut-off filter is on.
+  // Minutes count from midnight of the sender's submission date: doneSender on the sender's clock, done on the
+  // beneficiary's. sameDay: completes on the submission date (sender local time); late: misses the rail's
+  // same-day cut-off (speed "day" only).
+  function timing(c, r, speed, ctx) {
+    var jit = ctx.model === "jit" && r.id === "coin", jitMin = jit ? Math.round(val("cap.jitHours") * 60) : 0;
+    var submit = toMin(ctx.submit), t = { jit: jit, jitMin: jitMin, submit: submit, done: null, doneSender: null, sameDay: false, late: false };
+    if (isInstant(speed)) {
+      t.doneSender = submit + jitMin + INSTANT_MINS[speed];
+      t.sameDay = t.doneSender <= 1440; // "under N minutes": finishing by 24:00 is still the same day
+    } else if (speed === "day" && r.id === "swift") {
+      t.late = submit > toMin(val(c.id + ".swiftCut"));
+      t.sameDay = !t.late;
+    } else if (speed === "day") {
+      // Same business day only if the funds reach the off-ramp, after any JIT funding leg, by its cut-off.
+      t.doneSender = submit + jitMin;
+      t.late = toBeneficiary(c, t.doneSender) > toMin(val(c.id + ".rampCut"));
+      t.sameDay = !t.late;
+    }
+    if (t.doneSender !== null) t.done = toBeneficiary(c, t.doneSender);
+    return t;
+  }
+  function hoursText(r, speed) {
+    if (r.id === "swift" || !speed || isInstant(speed)) return HOURS[r.id];
+    return "Set to " + speedText(speed) + ", so it settles on bank business days, not 24/7. " + (r.id === "coin" ? "Off-ramp fiat cut-off is an editable assumption; " + GAP.toLowerCase() + "." : "No linkage cut-off is modelled.");
+  }
+
   function evaluate(c, r, amount, ctx) {
     ctx = ctx || state;
-    var usdRate = usdOf(c), fxRate = fxOf(c), usdAmt = amount / usdRate, band = bandFor(usdAmt), u = urgency(ctx.urgency);
+    var usdRate = usdOf(c), fxRate = fxOf(c), usdAmt = usdEquiv(amount, usdRate), band = bandFor(usdAmt), u = urgency(ctx.urgency);
     var k = c.id + "." + r.id + ".";
     var spread = val(k + band.id), pctFee = val(k + "pct"), fixed = val(k + "fixed"), speed = val(k + "speed");
     var m = ctx.model, jit = m === "jit" && r.id === "coin";
     var out = { rail: r, corridor: c, amount: amount, band: band, speed: speed, fails: [], notes: [], cost: null };
-    var cons = ctx.constraints, submit = toMin(ctx.submit), swiftCut = toMin(val(c.id + ".swiftCut")), rampCut = toMin(val(c.id + ".rampCut"));
-    var lateForCut = r.id === "swift" && speed === "day" && submit > swiftCut;
+    var cons = ctx.constraints, rampCut = toMin(val(c.id + ".rampCut"));
+    var tm = timing(c, r, speed, ctx), lateForCut = tm.late;
+    out.timing = tm;
     var timingFailed = false;
+    var jitText = jit ? "the " + num(val("cap.jitHours"), 0, 1) + "-hour JIT funding leg" : "";
     function fail(tag, text) { out.fails.push({ tag: tag, text: text }); }
 
     if (r.id === "link" && !c.link) {
@@ -447,41 +537,47 @@
         else if (lic.status === "conditional") out.notes.push("Licensed issuers: passes only because you count payment-services licences. The pass for " + lic.payments.join(" and ") + " rests on a payment-services licence, not a dedicated stablecoin-issuer licence. " + lic.text);
         else out.notes.push("Licensed issuers: every token leg has a dedicated stablecoin-issuer licence confirmed in the cited sources. " + lic.text);
       }
+      var zz = zonesOf(c), rCut = val(c.id + ".rampCut") + " " + zoneLabel(zz.to);
+      // The sender's submission time on both clocks, then any JIT funding leg and the on-chain time.
+      var legs = [jitText, isInstant(speed) ? INSTANT_TEXT[speed] + (r.id === "coin" ? " on-chain" : "") : ""].filter(Boolean).join(" and ");
+      var how = speed ? submitLine(c, tm.submit) + (legs ? "; after " + legs : "") + (tm.done === null ? "" : ", " + (r.id !== "coin" ? "settlement would finish around " : isInstant(speed) ? "fiat credit at the off-ramp would finish around " : "funds would reach the off-ramp around ") + fmtZ(tm.done, zz.to)) : "";
       var before = out.fails.length;
       if (!speed) fail("No settlement time", "No settlement time is set for this rail, so it cannot be checked against your urgency.");
       else if (u.allows.indexOf(speed) < 0) {
-        fail("Too slow", "Settles " + (speed === "t13" ? "T+1 to T+3" : SPEEDS[speed].toLowerCase()) + ", which misses " + u.phrase + "." +
+        fail("Too slow", "Settles " + speedText(speed) + ", which misses " + u.phrase + "." +
           (r.id === "swift" && speed === "t13" && u.id === "sameday" ? " Same-day SWIFT gpi value is not assumed for " + c.to + ", a currency with onshore restrictions; if your bank offers it, change SWIFT’s settlement time in the assumptions." : ""));
-      } else if (r.id === "swift" && speed === "day" && u.id === "sameday" && lateForCut) {
-        fail("Missed same-day cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zonesOf(c).from) + ", after the same-day SWIFT cut-off of " + val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + ", sender local time, assumed for " + pairName(c) + ", so value moves to the next business day.");
+      } else if (r.id === "swift" && speed === "day" && u.id === "sameday" && tm.late) {
+        fail("Missed same-day cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + val(c.id + ".swiftCut") + " " + zoneLabel(zz.from) + ", sender local time, assumed for " + pairName(c) + ", so value moves to the next business day.");
+      } else if (speed === "day" && u.id === "sameday" && tm.late) {
+        fail("Missed same-day cut-off", how + ", which is after the " + rCut + " off-ramp cut-off (beneficiary local time; editable assumption), so fiat credit moves to the next business day.");
       } else if (jit && u.id === "minutes" && val("cap.jitHours") > 0) {
         fail("Too slow", "The just-in-time on-ramp waits about " + num(val("cap.jitHours"), 0, 1) + " hours for the fiat funding leg, which misses settlement within minutes.");
+      } else if (u.id === "sameday" && isInstant(speed) && !tm.sameDay) {
+        fail("Misses same day", how + " (" + fmtZ(tm.doneSender, zz.from) + "), after the end of your submission date in sender local time, so it misses " + u.phrase + "." + (jit ? " Shorten the JIT funding leg, submit earlier or use a prefunded model." : ""));
       } else {
-        out.notes.push("Settlement (" + SPEEDS[speed].toLowerCase() + ") meets " + u.phrase + "." +
-          (r.id === "swift" && speed === "day" ? " Same-day value assumes SWIFT gpi on a major pair, submitted before the " + val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " cut-off, sender local time (editable assumption; " + GAP.toLowerCase() + ")." : ""));
+        out.notes.push("Settlement (" + speedText(speed) + ") meets " + u.phrase + "." +
+          (r.id === "swift" && speed === "day" ? " Same-day value assumes SWIFT gpi on a major pair, submitted before the " + val(c.id + ".swiftCut") + " " + zoneLabel(zz.from) + " cut-off, sender local time (editable assumption; " + GAP.toLowerCase() + ")." : "") +
+          (jit && tm.done !== null ? " Including " + jitText + ": " + how + "." : ""));
       }
       timingFailed = out.fails.length > before;
       if (cons.indexOf("cutoff") >= 0 && speed) {
-        var zz = zonesOf(c), sCut = val(c.id + ".swiftCut") + " " + zoneLabel(zz.from);
-        if (r.id === "swift" && timingFailed) {
+        var sCut = val(c.id + ".swiftCut") + " " + zoneLabel(zz.from);
+        if (timingFailed) {
           out.notes.push("Cut-off filter: see the settlement-time reason above.");
+        } else if (!isInstant(speed) && speed !== "day") {
+          fail("Misses cut-off", railStart(c, r) + " on " + pairName(c) + " is set to " + SPEEDS[speed] + ", so funds cannot reach the beneficiary before today’s local cut-off.");
         } else if (r.id === "swift") {
-          if (speed !== "day") fail("Misses cut-off", "SWIFT on " + pairName(c) + " is set to " + SPEEDS[speed] + ", so funds cannot reach the beneficiary before today’s local cut-off.");
-          else if (lateForCut) fail("Misses cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds land next business day.");
+          if (lateForCut) fail("Misses cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds land next business day.");
           else out.notes.push("Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", before the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds should land today (editable assumption).");
         } else if (r.id === "coin") {
-          // Convert the sender's submission time to the beneficiary's clock first, then add the JIT funding leg and on-chain time.
-          var benSubmit = toBeneficiary(c, submit);
-          var done = benSubmit + (jit ? Math.round(val("cap.jitHours") * 60) : 0) + 5;
-          var rCut = val(c.id + ".rampCut") + " " + zoneLabel(zz.to);
-          var how = submitLine(c, submit) + (jit ? "; after the " + num(val("cap.jitHours"), 0, 1) + "-hour JIT funding leg and about 5 minutes on-chain" : "; after about 5 minutes on-chain") + ", fiat credit at the off-ramp would finish around " + fmtZ(done, zz.to);
-          if (done > rampCut) fail("Misses cut-off", how + ", which is after the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption; " + GAP.toLowerCase() + ").");
-          else out.notes.push(how + ", before the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption)." + (done < 0 ? " It reaches the off-ramp on the beneficiary’s previous calendar day, so the test is the off-ramp’s next cut-off, which falls on your submission date." : ""));
-        } else out.notes.push("Instant 24/7, so no cut-off applies.");
-        if (r.id !== "link") out.notes.push(CALENDAR_CAVEAT);
+          if (tm.done > rampCut) fail("Misses cut-off", how + ", which is after the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption; " + GAP.toLowerCase() + ").");
+          else out.notes.push(how + ", before the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption)." + (tm.done < 0 ? " It reaches the off-ramp on the beneficiary’s previous calendar day, so the test is the off-ramp’s next cut-off, which falls on your submission date." : ""));
+        } else out.notes.push("Settles " + speedText(speed) + ", so no cut-off applies.");
+        if (r.id !== "link" || !isInstant(speed)) out.notes.push(CALENDAR_CAVEAT);
       }
       if (cons.indexOf("weekend") >= 0) {
         if (r.id === "swift") fail("No weekend settlement", "Correspondent banking settles on the business days of the banks involved, so weekend and public-holiday settlement is not available.");
+        else if (speed && !isInstant(speed)) fail("No weekend settlement", railStart(c, r) + " is set to settle " + speedText(speed) + ", on bank business days, so weekend and public-holiday settlement is not available. Choose a 24/7 settlement time in the assumptions only if your provider offers it.");
         else if (r.id === "coin" && (m === "jit" || m === "credit")) fail("No weekend settlement", "The " + model(m).name.toLowerCase() + " model needs a bank funding leg (" + (m === "jit" ? "a fiat transfer into the on-ramp" : "a credit drawdown") + ") that runs in bank hours. Switch to a prefunded wallet or existing balances to settle at weekends.");
         else if (r.id === "coin") { out.weekendCaveat = true; out.notes.push("On-chain settlement runs 24/7 from a balance already held. Whether the beneficiary’s off-ramp credits fiat at weekends is " + GAP.toLowerCase() + ", so confirm it or pay out in tokens."); }
         else out.notes.push("Runs 24/7, including weekends.");
@@ -628,7 +724,7 @@
           '<p class="wc-formula"><span class="field-label">Working-capital formula</span>' + esc(k.wc.formula) + "</p>" +
           '<dl class="facts">' + line("Receive estimate", money(k.receive, c.to), "at 1 " + c.from + " = " + rate(k.fxRate) + " " + c.to + ", after transaction cost", k.prov.fx) +
           line("Monthly at " + num(k.freq, 0, 1) + " payments", money(k.monthly, c.from), profile(state.profile).name, prov("cap." + state.profile + ".freq")) + "</dl>" : "") +
-        '<dl class="facts facts-text"><div><dt>Settlement time</dt><dd>' + esc(x.speed ? SPEEDS[x.speed] : GAP) + "</dd></div><div><dt>Hours and cut-offs</dt><dd>" + esc(HOURS[r.id]) + "</dd></div><div><dt>Main trade-off</dt><dd>" + esc(tradeOffs(c, r)[0]) + "</dd></div></dl>" +
+        '<dl class="facts facts-text"><div><dt>Settlement time</dt><dd>' + esc(x.speed ? SPEEDS[x.speed] : GAP) + "</dd></div><div><dt>Hours and cut-offs</dt><dd>" + esc(hoursText(r, x.speed)) + "</dd></div><div><dt>Main trade-off</dt><dd>" + esc(tradeOffs(c, r)[0]) + "</dd></div></dl>" +
         '<details data-rail="' + r.id + '"' + (openIds.indexOf(r.id) >= 0 ? " open" : "") + "><summary>More on liquidity and operations</summary><ul>" + tradeOffs(c, r).slice(1).map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + '</ul><p class="cite">Sources: ' + cites(r.src.concat(r.id === "coin" ? c.tokenSrc : [])) + "</p></details></article>";
     }).join("");
   }
@@ -708,7 +804,7 @@
 
   function renderInputsSummary(c) {
     var p = profile(state.profile), usdRate = usdOf(c);
-    var usdAmt = state.amount === null ? null : state.amount / usdRate;
+    var usdAmt = state.amount === null ? null : usdEquiv(state.amount, usdRate);
     // Amount hint: currency, USD equivalent and the profile band (a note, not a filter).
     if (usdAmt !== null) {
       var inBand = usdAmt >= p.band[0] && (p.band[1] === null || usdAmt <= p.band[1]);
@@ -813,7 +909,7 @@
       return '<tr><th scope="row">' + esc(r.name) + "<small>" + esc(r.id === "link" && !c.link ? "No direct linkage for this corridor. Anything you enter is shown as indicative only." : r.range) + " " + cites(r.src) + "</small></th>" +
         BANDS.map(function (b) { return cell(b.id, b.name + " spread, bps"); }).join("") + cell("pct", "Ramp or % fee, bps") + cell("fixed", "Fixed fee, " + ccy) +
         '<td data-label="Settlement time"><select data-key="' + esc(k + "speed") + '" aria-label="' + esc(r.name) + ', settlement time"><option value="">' + GAP + "</option>" +
-        Object.keys(SPEEDS).map(function (s) { return '<option value="' + s + '"' + (s === sp ? " selected" : "") + ">" + SPEEDS[s] + "</option>"; }).join("") + "</select>" + provBadge(prov(k + "speed")) + "</td></tr>";
+        RAIL_SPEEDS[r.id].map(function (s) { return '<option value="' + s + '"' + (s === sp ? " selected" : "") + ">" + SPEEDS[s] + "</option>"; }).join("") + "</select>" + provBadge(prov(k + "speed")) + "</td></tr>";
     }).join("");
     var p = profile(state.profile);
     var capFields = [
@@ -834,13 +930,13 @@
     markEdits();
   }
   function markEdits() {
-    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(state.amount / usdOf(corridor(state.corridor))).id;
+    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(usdEquiv(state.amount, usdOf(corridor(state.corridor)))).id;
     var cur = corridor(state.corridor);
     [].forEach.call(document.querySelectorAll("[data-key]"), function (el) { el.classList.toggle("is-edited", isEdited(el.id === "fx-rate" ? fxKey(cur) : el.dataset.key)); });
     [].forEach.call(document.querySelectorAll("#assume-table [data-band]"), function (el) { el.classList.toggle("in-use", el.dataset.band === band); });
     $("edit-count").textContent = sharedView
       ? (n ? n + (n === 1 ? " value" : " values") + " edited in this shared view, held for this visit only and not saved in this browser" : "Shared view: all values at their defaults. Your own saved edits are untouched.")
-      : (n ? n + (n === 1 ? " value" : " values") + " edited, saved in this browser and included in share links" : "All values are at their defaults");
+      : (n ? n + (n === 1 ? " value" : " values") + (storageFailed ? " edited for this visit only, not saved: this browser blocked storage. Still included in share links" : " edited, saved in this browser and included in share links") : "All values are at their defaults");
     $("reset").disabled = !n;
     renderSharedBar();
   }
@@ -896,7 +992,7 @@
       res.forEach(function (x) {
         var k = x.cost;
         rows.push([AS_OF, profile(state.profile).name, model(state.model).name, c.id, c.from, c.to, fxOf(c), usdOf(c),
-          amt, Math.round(amt / usdOf(c) * 100) / 100, c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
+          amt, usdEquiv(amt, usdOf(c)), c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
           urgency(state.urgency).name, submitLine(c, toMin(state.submit)), constraintText(), on("licensed") ? (state.countPayments ? "Yes" : "No") : "Filter off", val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " (sender local)", val(c.id + ".rampCut") + " " + zoneLabel(zonesOf(c).to) + " (beneficiary local)",
           railName(c, x.rail), x.pass ? "Eligible" : "Disqualified", x.fails.map(function (f) { return f.tag + ": " + f.text; }).join(" | "), x.notes.join(" | "),
           x.speed ? SPEEDS[x.speed] : GAP,
@@ -1021,7 +1117,9 @@
   // older shared settings) and a visible notice says so. This never writes to localStorage.
   var urlDropped = null;
   function syncSharedUrl() {
-    if (!sharedView) return;
+    // While values from the link were rejected, keep the original link in the address bar: rewriting it from the
+    // cleaned state would make a reload show this comparison without the rejection warning.
+    if (!sharedView || sharedView.rejected) return;
     var st = urlState(), fit = U.stateFitsUrl(st, U.URL_STATE_LIMIT);
     if (fit.fits) {
       U.syncUrlState(st);
@@ -1038,7 +1136,7 @@
   function renderSharedBar() {
     $("shared-bar").hidden = !sharedView;
     $("share-warning").hidden = !shareWarning;
-    $("share-warning").textContent = shareWarning ? "Shared settings not loaded. " + shareWarning : "";
+    $("share-warning").textContent = shareWarning ? "Shared settings not loaded in full. " + shareWarning : "";
     var n = $("url-notice");
     n.hidden = !(sharedView && urlDropped);
     n.textContent = sharedView && urlDropped
@@ -1047,12 +1145,20 @@
   }
   function leaveSharedView() {
     sharedView = null;
+    $("storage-error").hidden = true;
     shareWarning = "";
     urlDropped = null;
     try { history.replaceState(history.state, "", location.pathname); } catch (e) { /* file:// in some browsers */ }
   }
   $("save-shared").addEventListener("click", function () {
-    save(EDIT_KEY, edits);
+    // Only leave shared view (and clear its link) once the write has really happened.
+    if (!save(EDIT_KEY, edits)) {
+      $("storage-error").textContent = "Not saved. " + STORAGE_HELP + " You are still in the shared view, and its link is unchanged.";
+      $("storage-error").hidden = false;
+      U.showToast("Shared edits not saved: this browser blocked storage. See the message under the shared-view bar.", "error");
+      return;
+    }
+    storageFailed = false;
     var n = Object.keys(edits).length;
     leaveSharedView();
     renderAssumptions(); update();
@@ -1097,12 +1203,21 @@
   $("cap-grid").addEventListener("input", function (e) { onEdit(e.target); });
   $("reset").addEventListener("click", function () {
     // In shared view, reset clears only the in-memory shared edits; the user's saved local edits stay untouched.
-    edits = {}; if (!sharedView) drop(EDIT_KEY); $("assume-error").hidden = true; renderAssumptions(); update();
-    $("edit-count").textContent = sharedView ? "Shared view reset to defaults. Your own saved edits are untouched." : "All values reset to their defaults";
+    var dropped = sharedView ? true : drop(EDIT_KEY);
+    edits = {}; $("assume-error").hidden = true; renderAssumptions(); update();
+    $("edit-count").textContent = sharedView ? "Shared view reset to defaults. Your own saved edits are untouched."
+      : dropped ? "All values reset to their defaults" : "Reset for this visit only. " + STORAGE_HELP + " Your old saved edits will return when you reload.";
+    if (!dropped) U.showToast("Reset not saved: this browser blocked storage, so your old edits will return on reload.", "error");
     $("assume-corridor").focus();
   });
 
   $("share").addEventListener("click", function () {
+    // A blank or invalid ticket would be dropped from the link, which would then open with a default amount.
+    if (state.amount === null) {
+      U.showToast("Link not copied: enter a valid ticket size first, so the link opens with your amount.", "warn");
+      $("amount").focus();
+      return;
+    }
     // Check against exactly what the decoder accepts (with a safety margin), and refuse rather than copy a link that would open without its edits.
     var st = urlState(), fit = U.stateFitsUrl(st, U.URL_STATE_LIMIT);
     if (!fit.fits) {
@@ -1153,4 +1268,14 @@
   update();
   if (sharedView && !shareWarning) U.showToast("Shared view loaded" + (sharedView.edits ? " with " + sharedView.edits + " edited values" : "") + ". Edits here are kept for this visit only; your own saved edits are untouched.", "info");
   else if (shareWarning) U.showToast("Shared settings not loaded in full. See the warning at the top of the page.", "warn");
+
+  // Regression-test hook (tests/regression.test.mjs). Does nothing unless a test harness defines it first.
+  if (typeof window.__railsTestHook === "function") {
+    window.__railsTestHook({
+      state: state, parseAmount: parseAmount, usdEquiv: usdEquiv, bandFor: bandFor, valid: valid, cleanEdits: cleanEdits, setVal: setVal, val: val,
+      evaluate: function (corridorId, railId, amount, ctx) { return evaluate(corridor(corridorId), rail(railId), amount, ctx); },
+      railSpeeds: RAIL_SPEEDS, urlState: urlState, update: update, renderAssumptions: renderAssumptions,
+      edits: function () { return edits; }, sharedView: function () { return sharedView; }, shareWarning: function () { return shareWarning; }
+    });
+  }
 })();

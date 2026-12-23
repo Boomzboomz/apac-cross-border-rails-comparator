@@ -38,6 +38,7 @@
         <button type="button" class="filter-pill" id="return-local">Return to my local edits</button>
       </div>
       <p class="url-notice" id="url-notice" role="status" hidden></p>
+      <p class="error" id="storage-error" role="alert" hidden></p>
     </div>
     <div class="banner">
       <p><strong>Indicative model, not a quote.</strong> Two kinds of input drive this page, and every figure is badged with which one it rests on.</p>
@@ -71,7 +72,7 @@
         <div class="field">
           <label for="amount" id="amount-label">Ticket size</label>
           <input id="amount" type="text" inputmode="decimal" autocomplete="off" aria-describedby="amount-hint amount-error">
-          <p class="error" id="amount-error" hidden>Enter an amount from 1 to 100,000,000,000, with no more than two decimals.</p>
+          <p class="error" id="amount-error" hidden>Enter an amount from 1 to 100,000,000,000 using digits, with commas only as thousands separators (groups of three) and no more than two decimals, for example 1,234,567.89.</p>
           <p class="hint" id="amount-hint"></p>
         </div>
         <div class="field">
@@ -192,7 +193,7 @@
     <p><strong>How eligibility works.</strong> Hard filters run first. Each rail faces pass or fail checks: does a direct linkage exist, is the amount within the cap, does it settle in time for your urgency, and, when you switch them on, the cut-off, weekend and licensed-issuer constraints. One failure rules a rail out. The cut-off check converts your submission time from the sender’s time zone to the beneficiary’s (standard offsets, daylight saving not modelled) before comparing it with the off-ramp cut-off on your submission date; the SWIFT same-day cut-off stays in sender local time. Business days and public holidays are not modelled. The licensed-issuer check passes a stablecoin rail only when every token leg’s issuer holds a dedicated stablecoin-issuer licence confirmed in the cited sources; payment-services licences (MAS MPI, Japan FSA registration) count only if you tick the opt-in, and the result then says the pass rests on a payment-services licence. Nothing is scored or weighted, and every disqualified rail is listed with the exact reasons.</p>
     <p><strong>How cost works.</strong> Transaction cost is the FX spread (plus any JIT add-on) and percentage fee applied to the amount, plus the fixed fee converted from its own currency to the sending currency. Working-capital cost is amount × (float days + held days) ÷ 365 × the model’s annual rate (ACT/365 for every currency; USD money markets often use ACT/360). All-in cost is the sum. Eligible rails are listed by all-in cost alone, and the verdict says when that order rests on uncited default assumptions.</p>
     <div id="source-groups"></div>
-    <details class="log" id="log">
+    <details class="log no-print" id="log">
       <summary>Activity log on this device</summary>
       <p>This page records which rails were shown, filtered out or opened, and when you export a CSV, print a brief or copy a share link. The log stays in this browser’s local storage, holds the latest 200 entries and is never sent anywhere. Your edited assumptions are also kept in local storage, and are included in a share link only when you copy one. A page opened from a share link never writes to your saved edits unless you click “Save shared edits as my local defaults”.</p>
       <p id="log-count"></p>
