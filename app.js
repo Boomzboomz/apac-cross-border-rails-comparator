@@ -204,7 +204,7 @@
     { id: "sameday", name: "Same business day", phrase: "same-business-day settlement", allows: ["s60", "s5m", "day"] },
     { id: "minutes", name: "Within minutes", phrase: "settlement within minutes", allows: ["s60", "s5m"] }
   ];
-  var SPEEDS = { s60: "Under 60 seconds, 24/7", s5m: "Under 5 minutes on-chain, 24/7", day: "Same business day if submitted before cut-off", t13: "T+1 to T+3", d25: "2 to 5 days" };
+  var SPEEDS = { s60: "Under 60 seconds, 24/7", s5m: "Under 5 minutes, 24/7", day: "Same business day if submitted before cut-off", t13: "T+1 to T+3", d25: "2 to 5 days" };
   var FLOAT_DAYS = { s60: 0, s5m: 0, day: 0, t13: 2, d25: 3.5 };
   // Every timing decision and description is derived from the selected speed. Instant speeds run 24/7 and
   // take the minutes below; "day" settles the same business day only before the rail's cut-off (SWIFT:
@@ -213,8 +213,12 @@
   // modelled, so the linkage has no "day" option, and SWIFT is never instant 24/7.
   var INSTANT_MINS = { s60: 1, s5m: 5 }, INSTANT_TEXT = { s60: "up to a minute", s5m: "about 5 minutes" };
   var RAIL_SPEEDS = { swift: ["day", "t13", "d25"], link: ["s60", "s5m", "t13", "d25"], coin: ["s60", "s5m", "day", "t13", "d25"] };
+  // The speed the timing logic uses: null while an unsupported legacy value awaits the user's choice.
+  function speedOf(c, r) { var k = c.id + "." + r.id + ".speed"; return legacyVal(k) !== null ? null : val(k); }
   function isInstant(speed) { return Object.prototype.hasOwnProperty.call(INSTANT_MINS, speed); }
-  function speedText(speed) { return speed === "t13" ? "T+1 to T+3" : SPEEDS[speed].toLowerCase(); }
+  // Rail-specific wording for a speed: only the stablecoin rail settles "on-chain".
+  function speedLabel(speed, r) { return speed === "s5m" && r && r.id === "coin" ? "Under 5 minutes on-chain, 24/7" : SPEEDS[speed]; }
+  function speedText(speed, r) { return speed === "t13" ? "T+1 to T+3" : speedLabel(speed, r).toLowerCase(); }
   var LINK_CAP = 1000; // SGD a day, retail
 
   var RAILS = [
@@ -316,17 +320,39 @@
   // edits is the working set. Outside shared view it mirrors localStorage EDIT_KEY. In shared view it
   // holds the link's edits plus anything changed since, in session memory only: nothing is written to
   // EDIT_KEY until the user clicks "Save shared edits as my local defaults".
-  var edits = cleanEdits(load(EDIT_KEY));
+  // legacy: saved settlement times this version cannot check (for example "day" on a linkage, which an
+  // earlier version allowed). They are never silently replaced: the affected rail stays disqualified, a
+  // migration warning is shown, and the original value is kept in storage until the user replaces or resets it.
+  var edits, legacy;
+  function legacySpeeds(raw) {
+    var out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      if (Object.prototype.hasOwnProperty.call(REG, k) && REG[k].kind === "speed" && typeof raw[k] === "string" && !valid(k, raw[k])) out[k] = raw[k];
+    });
+    return out;
+  }
+  function loadLocal() { var raw = load(EDIT_KEY); edits = cleanEdits(raw); legacy = legacySpeeds(raw); }
+  loadLocal();
+  // The unsupported saved value for a speed key, or null. Applies to the user's own saved edits only, not a shared view.
+  function legacyVal(key) { return !sharedView && Object.prototype.hasOwnProperty.call(legacy, key) ? legacy[key] : null; }
+  function withLegacy(e) {
+    var out = {};
+    Object.keys(legacy).forEach(function (k) { if (!Object.prototype.hasOwnProperty.call(e, k)) out[k] = legacy[k]; });
+    Object.keys(e).forEach(function (k) { out[k] = e[k]; });
+    return out;
+  }
   function isEdited(key) { return Object.prototype.hasOwnProperty.call(edits, key); }
   function val(key) { return isEdited(key) ? edits[key] : REG[key].def; }
   function persist() {
     if (sharedView) return true;
-    var ok = save(EDIT_KEY, edits);
+    var ok = save(EDIT_KEY, withLegacy(edits));
     if (!ok && !storageFailed) U.showToast("Edit not saved. " + STORAGE_HELP + " It applies for this visit only.", "error");
     storageFailed = !ok;
     return ok;
   }
   function setVal(key, v) {
+    if (!sharedView) delete legacy[key]; // an explicit choice resolves a legacy value
     if (v === REG[key].def) delete edits[key]; else edits[key] = v;
     persist();
   }
@@ -356,7 +382,10 @@
   var shareWarning = "";
   var sharedView = (function () {
     var s, raw, check = U.inspectUrlState ? U.inspectUrlState() : { present: false, ok: true };
-    if (check.present && !check.ok) {
+    var inspectFailed = !!(check.present && !check.ok);
+    // Repeated params, seen before decoding keeps only the last one (or the readable copy over the packed one).
+    var dupes = U.duplicateUrlParams ? U.duplicateUrlParams() : {};
+    if (inspectFailed) {
       shareWarning = check.reason === "too-long"
         ? "This shared link is too long to read (its settings are " + check.length.toLocaleString("en-GB") + " characters; the limit is " + check.limit.toLocaleString("en-GB") + "), so its edited assumptions were not loaded. Ask the sender for a shorter link or their CSV export."
         : "This shared link’s settings are damaged or incomplete, so its edited assumptions were not loaded. Ask the sender for a fresh link.";
@@ -367,20 +396,39 @@
     try { raw = U.decodeUrlState(); } catch (e) { raw = null; }
     s = s || {}; raw = raw || {};
     var supplied = Object.keys(raw), known = supplied.filter(function (k) { return Object.prototype.hasOwnProperty.call(URL_SCHEMA, k); });
-    if (!known.length && !shareWarning) return null;
+    var dupKeys = Object.keys(dupes);
+    if (!known.length && !shareWarning && !dupKeys.some(function (k) { return k === "state" || Object.prototype.hasOwnProperty.call(URL_SCHEMA, k); })) return null;
     var rejected = [];
-    function has(k) { return Object.prototype.hasOwnProperty.call(raw, k); }
     function show(v) { var t = Array.isArray(v) ? v.join(",") : typeof v === "object" ? JSON.stringify(v) : String(v); return "“" + (t.length > 40 ? t.slice(0, 40) + "…" : t) + "”"; }
+    // Repeated hard filters (k) are merged, so a repeat can only add a filter, never silently remove one. Every
+    // other repeated setting with differing values is ambiguous: it is rejected, not applied, and named.
+    var FIELD_NAMES = { p: "profile", m: "prefunding model", c: "corridor", a: "ticket size", u: "urgency", t: "submission time", l: "“count payment-services licences” setting", e: "edited assumptions", state: "packed settings" };
+    var conflict = {};
+    dupKeys.forEach(function (k) {
+      var vals = dupes[k];
+      if (k === "k") {
+        var merged = [];
+        vals.forEach(function (v) { String(v).split(",").forEach(function (id) { if (id !== "" && merged.indexOf(id) < 0) merged.push(id); }); });
+        raw.k = merged; s.k = merged;
+        rejected.push("the hard-filter setting appears " + vals.length + " times (" + vals.map(show).join(", ") + "), so every filter listed was applied together" + (merged.length ? "" : ", which is none"));
+      } else if (Object.prototype.hasOwnProperty.call(FIELD_NAMES, k) && vals.some(function (v) { return v !== vals[0]; })) {
+        conflict[k] = true;
+        rejected.push("the " + FIELD_NAMES[k] + " appears " + vals.length + " times with different values (" + vals.map(show).join(", ") + "), so " + (k === "a" || k === "c" ? "it was not applied" : k === "e" || k === "state" ? "the link’s edited assumptions were not applied" : "it was not applied and the default is shown"));
+      }
+    });
+    function has(k) { return Object.prototype.hasOwnProperty.call(raw, k) && !conflict[k]; }
     if (has("p")) { if (profile(s.p)) state.profile = s.p; else rejected.push("profile " + show(raw.p) + " is not recognised, so " + profile(state.profile).name + " is shown"); }
     if (has("m")) { if (model(s.m)) state.model = s.m; else rejected.push("prefunding model " + show(raw.m) + " is not recognised, so " + model(state.model).name.toLowerCase() + " is shown"); }
-    var corridorOk = true;
+    var corridorOk = !conflict.c;
     if (has("c")) { if (corridor(s.c)) state.corridor = s.c; else { corridorOk = false; rejected.push("corridor " + show(raw.c) + " is not recognised, so " + pairName(corridor(state.corridor)) + " is shown"); } }
     if (has("u")) { if (urgency(s.u)) state.urgency = s.u; else rejected.push("urgency " + show(raw.u) + " is not recognised, so " + urgency(state.urgency).name.toLowerCase() + " is shown"); }
     if (has("t")) { if (typeof s.t === "string" && TIME_RE.test(s.t)) state.submit = s.t; else rejected.push("submission time " + show(raw.t) + " is not a valid HH:MM time, so " + state.submit + " is shown"); }
     // A rejected or missing ticket is never replaced by a default: the comparison waits for a valid amount.
     var a = typeof s.a === "string" ? parseAmount(s.a) : null;
-    if (!has("a")) {
-      if (known.length) { state.amount = null; rejected.push("the link has no ticket size, so enter one to compare the rails"); }
+    if (conflict.a) state.amount = null;
+    else if (!has("a")) {
+      // No valid ticket recovered from the link: never substitute a default comparison.
+      if (known.length || inspectFailed) { state.amount = null; rejected.push("the link has no " + (inspectFailed ? "readable " : "") + "ticket size, so enter one to compare the rails"); }
       else state.amount = profile(state.profile).ticket[corridor(state.corridor).from];
     } else if (a === null) {
       state.amount = null;
@@ -402,7 +450,8 @@
       if (typeof s.l !== "boolean") rejected.push("the “count payment-services licences” setting " + show(raw.l) + " could not be read, so it is off");
       else if (s.l && !on("licensed")) rejected.push("“count payment-services licences” was ignored because “Licensed issuers only” is not on");
     }
-    state.countPayments = s.l === true && on("licensed");
+    state.countPayments = has("l") && s.l === true && on("licensed");
+    if (conflict.e || conflict.state) s.e = null;
     if (has("e") && !(s.e && typeof s.e === "object" && !Array.isArray(s.e))) rejected.push("the edited assumptions could not be read, so defaults are shown");
     var rawCount = s.e && typeof s.e === "object" && !Array.isArray(s.e) ? Object.keys(s.e).length : 0;
     edits = cleanEdits(s.e);
@@ -411,7 +460,9 @@
     var unknown = supplied.filter(function (k) { return !Object.prototype.hasOwnProperty.call(URL_SCHEMA, k); });
     if (unknown.length) rejected.push("unrecognised setting" + (unknown.length === 1 ? " " : "s ") + unknown.map(show).join(", ") + (unknown.length === 1 ? " was" : " were") + " ignored");
     if (rejected.length) shareWarning = (shareWarning ? shareWarning + " " : "") + "Rejected from this link: " + rejected.join("; ") + ".";
-    return { edits: kept, rejected: rejected.length };
+    // A link whose packed settings could not be read counts as a rejection (its warning is set above), so the
+    // original URL is never rewritten and a reload still shows the warning.
+    return { edits: kept, rejected: rejected.length + (inspectFailed ? 1 : 0) };
   })();
   if (!sharedView) state.amount = profile(state.profile).ticket[corridor(state.corridor).from];
 
@@ -429,10 +480,16 @@
   function pct(v) { return num(v, 2, 2) + "%"; }
   function pairName(c) { return c.from + " to " + c.to; }
   function toMin(t) { var p = t.split(":"); return +p[0] * 60 + +p[1]; }
-  function hhmm(m) { var r = ((m % 1440) + 1440) % 1440; return String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0"); }
+  // Fractional minutes (from a fractional JIT funding leg) are shown to the second, rounded up, never down.
+  function upToSecond(m) { return Math.ceil(m * 60 - 1e-6) / 60; }
+  function hhmm(m) {
+    var t = Math.round(((upToSecond(m) % 1440) + 1440) % 1440 * 60), mm = Math.floor(t / 60), sec = t % 60;
+    var base = String(Math.floor(mm / 60)).padStart(2, "0") + ":" + String(mm % 60).padStart(2, "0");
+    return sec > 0 ? base + ":" + String(sec).padStart(2, "0") : base;
+  }
   function dayWord(m) { var d = Math.floor(m / 1440); return d === 0 ? "" : d === -1 ? " the previous day" : d === 1 ? " the next day" : d > 0 ? " " + d + " days later" : " " + (-d) + " days earlier"; }
   // "06:00 GST (UTC+4) the previous day", with m in minutes from midnight of the sender's submission date.
-  function fmtZ(m, z) { return hhmm(m) + " " + zoneLabel(z) + dayWord(m); }
+  function fmtZ(m, z) { m = upToSecond(m); return hhmm(m) + " " + zoneLabel(z) + dayWord(m); }
   // Sender local minutes to beneficiary local minutes, both counted from midnight of the sender's date.
   function toBeneficiary(c, m) { var z = zonesOf(c); return m + z.to.off - z.from.off; }
   function submitLine(c, submitMin) {
@@ -443,10 +500,61 @@
     return '<a href="' + esc(SOURCES[id][3]) + '" target="_blank" rel="noopener noreferrer">' + esc(text || SOURCES[id][0]) + "</a>";
   }
   function cites(ids) { return ids.filter(function (v, i, a) { return a.indexOf(v) === i; }).map(function (i) { return link(i, CITE[i]); }).join(", "); }
-  // USD equivalent rounded to the cent, exactly as displayed. Pricing bands, profile bands and the highlighted
-  // band column all compare this one value, so SGD 110,000 at 1 USD = 1.10 SGD is USD 100,000.00 everywhere
-  // (raw division gives 99,999.99999999999, which would fall into the band below).
-  function usdEquiv(amount, usdRate) { return Math.round(amount / usdRate * 100) / 100; }
+  /* Exact decimal arithmetic (ES5, no BigInt). A finite non-negative number is read as the exact decimal its
+     shortest round-trip string denotes ("154", "1.29", "1539999.23"), so the result is the value a person would
+     compute on paper, not the binary-float approximation. */
+  function decOf(x) {
+    var m = String(x).toLowerCase().split("e"), exp = m[1] ? parseInt(m[1], 10) : 0, p = m[0].split(".");
+    var digits = (p[0] + (p[1] || "")).replace(/^0+/, "") || "0", scale = (p[1] || "").length - exp;
+    if (scale < 0) { digits += new Array(-scale + 1).join("0"); scale = 0; }
+    return { d: digits, s: scale };
+  }
+  function bigCmp(a, b) { return a.length !== b.length ? (a.length > b.length ? 1 : -1) : a === b ? 0 : a > b ? 1 : -1; }
+  function bigSub(a, b) { // a >= b, both digit strings without leading zeros
+    var out = "", borrow = 0, i = a.length - 1, j = b.length - 1;
+    for (; i >= 0; i--, j--) {
+      var v = +a.charAt(i) - borrow - (j >= 0 ? +b.charAt(j) : 0);
+      borrow = v < 0 ? 1 : 0;
+      out = (v + borrow * 10) + out;
+    }
+    return out.replace(/^0+/, "") || "0";
+  }
+  function bigMul(a, b) {
+    var res = [], i, j;
+    for (i = 0; i < a.length + b.length; i++) res.push(0);
+    for (i = a.length - 1; i >= 0; i--) for (j = b.length - 1; j >= 0; j--) {
+      var sum = res[i + j + 1] + (+a.charAt(i)) * (+b.charAt(j));
+      res[i + j + 1] = sum % 10; res[i + j] += Math.floor(sum / 10);
+    }
+    return res.join("").replace(/^0+/, "") || "0";
+  }
+  function bigDivRound(n, d) { // round half up of n / d, digit strings, d > 0
+    var q = "", rem = "0";
+    for (var i = 0; i < n.length; i++) {
+      rem = (rem === "0" ? "" : rem) + n.charAt(i);
+      var k = 0;
+      while (bigCmp(rem, d) >= 0) { rem = bigSub(rem, d); k++; }
+      q += k;
+    }
+    q = q.replace(/^0+/, "") || "0";
+    if (bigCmp(bigMul(rem, "2"), d) >= 0) q = addOne(q);
+    return q;
+  }
+  function addOne(a) { var out = "", carry = 1; for (var i = a.length - 1; i >= 0; i--) { var v = +a.charAt(i) + carry; carry = v > 9 ? 1 : 0; out = (v % 10) + out; } return (carry ? "1" : "") + out; }
+  // amount × mul ÷ div, rounded half up to the cent, computed exactly in decimal. Non-negative finite inputs; div > 0.
+  function mulDivCents(amount, mul, div) {
+    var a = decOf(amount), m = decOf(mul), v = decOf(div);
+    var num = bigMul(a.d, m.d) + new Array(v.s + 3).join("0"); // × 10^(div scale + 2 for cents)
+    var den = v.d + new Array(a.s + m.s + 1).join("0");
+    return Number(bigDivRound(num.replace(/^0+/, "") || "0", den)) / 100;
+  }
+  // USD equivalent rounded half up to the cent, computed exactly. Pricing bands, profile bands, the highlighted
+  // band column, the gross USD receive figure and the CSV all use this one value, so JPY 1,539,999.23 at
+  // 154 is USD 10,000.00 everywhere (binary division gives 9,999.994999…, which would round down a band).
+  function usdEquiv(amount, usdRate) { return mulDivCents(amount, 1, usdRate); }
+  function ticketUsd(c, amount) { return usdEquiv(amount, usdOf(c)); }
+  // Gross receive before costs: on a USD-receive corridor this is the same rounded USD equivalent.
+  function grossReceive(c, amount) { return c.to === "USD" ? ticketUsd(c, amount) : mulDivCents(amount, fxOf(c), 1); }
   function bandFor(usdAmount) { return BANDS.filter(function (b) { return usdAmount >= b.from; }).pop(); }
   var PROV_TEXT = { cited: "Source-cited benchmark", derived: "Derived from cited range", assumption: "Editable institutional assumption", edited: "Your edited input" };
   function provBadge(p) { return '<span class="prov prov-' + p + '">' + PROV_TEXT[p] + "</span>"; }
@@ -458,10 +566,10 @@
 
   /* ---------------------------------------------------------------- capital model */
 
-  function capRate(m) {
+  function capRate(m, profileId) {
     if (m === "credit") return { key: "cap.creditRate", label: "credit line rate" };
     if (m === "nostro") return { key: "cap.nostroRate", label: "marginal cost of existing balances" };
-    return { key: "cap." + state.profile + ".cof", label: "cost of funds" };
+    return { key: "cap." + profileId + ".cof", label: "cost of funds" };
   }
   function heldDays(m, r) {
     if (m === "wallet" && r.id === "coin") return { days: val("cap.prefundDays"), key: "cap.prefundDays", what: "held at the ramp" };
@@ -469,8 +577,9 @@
     if (m === "nostro" && r.id !== "link") return { days: val("cap.prefundDays"), key: "cap.prefundDays", what: r.id === "swift" ? "held at the correspondent" : "held at the ramp" };
     return { days: 0, key: null, what: "held" };
   }
-  function workingCapital(c, r, amount, speed, lateForCut) {
-    var m = state.model, rt = capRate(m), h = heldDays(m, r);
+  // ctx supplies the prefunding model and profile, so a caller's evaluation context never diverges from global state.
+  function workingCapital(c, r, amount, speed, lateForCut, ctx) {
+    var m = ctx.model, rt = capRate(m, ctx.profile), h = heldDays(m, r);
     var fl = (FLOAT_DAYS[speed] || 0) + (speed === "day" && lateForCut ? 1 : 0);
     var annual = val(rt.key), days = fl + h.days, cost = amount * days / 365 * annual / 100;
     var formula = amountText(amount, c.from) + " × (" + num(fl, 0, 1) + " in-transit float + " + num(h.days, 0, 1) + " " + h.what + ") days ÷ 365 × " + pct(annual) + " " + rt.label + " = " + money(cost, c.from);
@@ -483,38 +592,57 @@
 
   // When the rail completes, from the selected speed alone, whether or not the optional cut-off filter is on.
   // Minutes count from midnight of the sender's submission date: doneSender on the sender's clock, done on the
-  // beneficiary's. sameDay: completes on the submission date (sender local time); late: misses the rail's
-  // same-day cut-off (speed "day" only).
+  // beneficiary's. The JIT funding leg delays the start of settlement at every speed; it is kept to the
+  // millisecond (rounded up), never floored to whole minutes. start: when settlement can begin.
+  // rollover: settlement cannot begin on the submission date (sender local). late (speed "day" only):
+  // misses the same-day value, by sender-date rollover or by the rail's cut-off, each checked on its own.
+  // lastDay: worst-case completion day, counted in sender calendar days after the submission date
+  // (0 = submission date); every urgency deadline is checked against it.
+  var JIT_EPS = 1e-6;
+  function jitMinutes(hours) { return Math.max(0, Math.ceil(hours * 3600000 - JIT_EPS)) / 60000; }
+  function dayIndex(m) { return m <= 1440 ? 0 : Math.ceil(m / 1440) - 1; } // finishing by 24:00 is still that day
+  var SPEED_DAYS = { t13: 3, d25: 5 };
   function timing(c, r, speed, ctx) {
-    var jit = ctx.model === "jit" && r.id === "coin", jitMin = jit ? Math.round(val("cap.jitHours") * 60) : 0;
-    var submit = toMin(ctx.submit), t = { jit: jit, jitMin: jitMin, submit: submit, done: null, doneSender: null, sameDay: false, late: false };
+    var jit = ctx.model === "jit" && r.id === "coin", jitMin = jit ? jitMinutes(val("cap.jitHours")) : 0;
+    var submit = toMin(ctx.submit), start = submit + jitMin;
+    var t = { jit: jit, jitMin: jitMin, submit: submit, start: start, done: null, doneSender: null, sameDay: false, late: false, rollover: start > 1440, pastCut: false, lastDay: null };
     if (isInstant(speed)) {
-      t.doneSender = submit + jitMin + INSTANT_MINS[speed];
-      t.sameDay = t.doneSender <= 1440; // "under N minutes": finishing by 24:00 is still the same day
+      t.doneSender = start + INSTANT_MINS[speed];
+      t.lastDay = dayIndex(t.doneSender);
+      t.sameDay = t.lastDay === 0;
     } else if (speed === "day" && r.id === "swift") {
-      t.late = submit > toMin(val(c.id + ".swiftCut"));
+      t.pastCut = submit > toMin(val(c.id + ".swiftCut"));
+      t.late = t.pastCut;
+      t.lastDay = t.late ? 1 : 0;
       t.sameDay = !t.late;
     } else if (speed === "day") {
-      // Same business day only if the funds reach the off-ramp, after any JIT funding leg, by its cut-off.
-      t.doneSender = submit + jitMin;
-      t.late = toBeneficiary(c, t.doneSender) > toMin(val(c.id + ".rampCut"));
+      // Same business day only if the funds reach the off-ramp, after any JIT funding leg, by its cut-off
+      // on the submission date and before the sender's submission date ends.
+      t.doneSender = start;
+      t.pastCut = toBeneficiary(c, start) > toMin(val(c.id + ".rampCut"));
+      t.late = t.rollover || t.pastCut;
+      t.lastDay = t.late ? dayIndex(start) + 1 : 0;
       t.sameDay = !t.late;
+    } else if (speed && SPEED_DAYS[speed]) {
+      t.lastDay = dayIndex(start) + SPEED_DAYS[speed];
     }
     if (t.doneSender !== null) t.done = toBeneficiary(c, t.doneSender);
     return t;
   }
+  // Calendar-day deadlines. "Within minutes" has none: it is a duration, checked by speed and the JIT leg.
+  var URGENCY_DAYS = { standard: 3, sameday: 0 };
   function hoursText(r, speed) {
     if (r.id === "swift" || !speed || isInstant(speed)) return HOURS[r.id];
-    return "Set to " + speedText(speed) + ", so it settles on bank business days, not 24/7. " + (r.id === "coin" ? "Off-ramp fiat cut-off is an editable assumption; " + GAP.toLowerCase() + "." : "No linkage cut-off is modelled.");
+    return "Set to " + speedText(speed, r) + ", so it settles on bank business days, not 24/7. " + (r.id === "coin" ? "Off-ramp fiat cut-off is an editable assumption; " + GAP.toLowerCase() + "." : "No linkage cut-off is modelled.");
   }
 
   function evaluate(c, r, amount, ctx) {
     ctx = ctx || state;
-    var usdRate = usdOf(c), fxRate = fxOf(c), usdAmt = usdEquiv(amount, usdRate), band = bandFor(usdAmt), u = urgency(ctx.urgency);
+    var usdRate = usdOf(c), fxRate = fxOf(c), usdAmt = ticketUsd(c, amount), band = bandFor(usdAmt), u = urgency(ctx.urgency);
     var k = c.id + "." + r.id + ".";
-    var spread = val(k + band.id), pctFee = val(k + "pct"), fixed = val(k + "fixed"), speed = val(k + "speed");
+    var spread = val(k + band.id), pctFee = val(k + "pct"), fixed = val(k + "fixed"), speed = speedOf(c, r), oldSpeed = legacyVal(k + "speed");
     var m = ctx.model, jit = m === "jit" && r.id === "coin";
-    var out = { rail: r, corridor: c, amount: amount, band: band, speed: speed, fails: [], notes: [], cost: null };
+    var out = { rail: r, corridor: c, amount: amount, usdAmount: usdAmt, band: band, speed: speed, fails: [], notes: [], cost: null };
     var cons = ctx.constraints, rampCut = toMin(val(c.id + ".rampCut"));
     var tm = timing(c, r, speed, ctx), lateForCut = tm.late;
     out.timing = tm;
@@ -542,20 +670,27 @@
       var legs = [jitText, isInstant(speed) ? INSTANT_TEXT[speed] + (r.id === "coin" ? " on-chain" : "") : ""].filter(Boolean).join(" and ");
       var how = speed ? submitLine(c, tm.submit) + (legs ? "; after " + legs : "") + (tm.done === null ? "" : ", " + (r.id !== "coin" ? "settlement would finish around " : isInstant(speed) ? "fiat credit at the off-ramp would finish around " : "funds would reach the off-ramp around ") + fmtZ(tm.done, zz.to)) : "";
       var before = out.fails.length;
-      if (!speed) fail("No settlement time", "No settlement time is set for this rail, so it cannot be checked against your urgency.");
+      if (oldSpeed !== null) fail("Unsupported saved settlement time", "Your saved settlement time “" + oldSpeed + "” for " + railIn(c, r) + " on " + pairName(c) + " is no longer supported, because this version cannot check it against your urgency and cut-off filters. The rail stays disqualified until you choose a supported settlement time in the assumptions or reset all to defaults. Your original saved value is kept until then.");
+      else if (!speed) fail("No settlement time", "No settlement time is set for this rail, so it cannot be checked against your urgency.");
       else if (u.allows.indexOf(speed) < 0) {
-        fail("Too slow", "Settles " + speedText(speed) + ", which misses " + u.phrase + "." +
+        fail("Too slow", "Settles " + speedText(speed, r) + ", which misses " + u.phrase + "." +
           (r.id === "swift" && speed === "t13" && u.id === "sameday" ? " Same-day SWIFT gpi value is not assumed for " + c.to + ", a currency with onshore restrictions; if your bank offers it, change SWIFT’s settlement time in the assumptions." : ""));
       } else if (r.id === "swift" && speed === "day" && u.id === "sameday" && tm.late) {
         fail("Missed same-day cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + val(c.id + ".swiftCut") + " " + zoneLabel(zz.from) + ", sender local time, assumed for " + pairName(c) + ", so value moves to the next business day.");
+      } else if (speed === "day" && u.id === "sameday" && tm.rollover) {
+        fail("Misses same day", how + " (" + fmtZ(tm.start, zz.from) + "), after the end of your submission date in sender local time, so fiat credit cannot be the same business day." + (jit ? " Shorten the JIT funding leg, submit earlier or use a prefunded model." : ""));
       } else if (speed === "day" && u.id === "sameday" && tm.late) {
         fail("Missed same-day cut-off", how + ", which is after the " + rCut + " off-ramp cut-off (beneficiary local time; editable assumption), so fiat credit moves to the next business day.");
       } else if (jit && u.id === "minutes" && val("cap.jitHours") > 0) {
         fail("Too slow", "The just-in-time on-ramp waits about " + num(val("cap.jitHours"), 0, 1) + " hours for the fiat funding leg, which misses settlement within minutes.");
       } else if (u.id === "sameday" && isInstant(speed) && !tm.sameDay) {
         fail("Misses same day", how + " (" + fmtZ(tm.doneSender, zz.from) + "), after the end of your submission date in sender local time, so it misses " + u.phrase + "." + (jit ? " Shorten the JIT funding leg, submit earlier or use a prefunded model." : ""));
+      } else if (tm.lastDay !== null && Object.prototype.hasOwnProperty.call(URGENCY_DAYS, u.id) && tm.lastDay > URGENCY_DAYS[u.id]) {
+        // Every other deadline, including standard T+3: the funding leg delays the start of settlement at every speed.
+        fail("Misses " + (u.id === "standard" ? "T+3" : "deadline"), (jit ? submitLine(c, tm.submit) + "; " + jitText + " ends " + fmtZ(tm.start, zz.from) + ", so settlement (" + speedText(speed, r) + ") cannot start until then" : "Settlement (" + speedText(speed, r) + ")") +
+          " and could finish as late as T+" + tm.lastDay + " (sender calendar days), which misses " + u.phrase + "." + (jit ? " Shorten the JIT funding leg or use a prefunded model." : ""));
       } else {
-        out.notes.push("Settlement (" + speedText(speed) + ") meets " + u.phrase + "." +
+        out.notes.push("Settlement (" + speedText(speed, r) + ") meets " + u.phrase + "." +
           (r.id === "swift" && speed === "day" ? " Same-day value assumes SWIFT gpi on a major pair, submitted before the " + val(c.id + ".swiftCut") + " " + zoneLabel(zz.from) + " cut-off, sender local time (editable assumption; " + GAP.toLowerCase() + ")." : "") +
           (jit && tm.done !== null ? " Including " + jitText + ": " + how + "." : ""));
       }
@@ -565,22 +700,22 @@
         if (timingFailed) {
           out.notes.push("Cut-off filter: see the settlement-time reason above.");
         } else if (!isInstant(speed) && speed !== "day") {
-          fail("Misses cut-off", railStart(c, r) + " on " + pairName(c) + " is set to " + SPEEDS[speed] + ", so funds cannot reach the beneficiary before today’s local cut-off.");
+          fail("Misses cut-off", railStart(c, r) + " on " + pairName(c) + " is set to " + speedLabel(speed, r) + ", so funds cannot reach the beneficiary before today’s local cut-off.");
         } else if (r.id === "swift") {
           if (lateForCut) fail("Misses cut-off", "Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", after the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds land next business day.");
           else out.notes.push("Submitted at " + ctx.submit + " " + zoneLabel(zz.from) + ", before the same-day SWIFT cut-off of " + sCut + ", sender local time, so funds should land today (editable assumption).");
         } else if (r.id === "coin") {
           if (tm.done > rampCut) fail("Misses cut-off", how + ", which is after the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption; " + GAP.toLowerCase() + ").");
           else out.notes.push(how + ", before the " + rCut + " off-ramp cut-off on your submission date (beneficiary local time; editable assumption)." + (tm.done < 0 ? " It reaches the off-ramp on the beneficiary’s previous calendar day, so the test is the off-ramp’s next cut-off, which falls on your submission date." : ""));
-        } else out.notes.push("Settles " + speedText(speed) + ", so no cut-off applies.");
+        } else out.notes.push("Settles " + speedText(speed, r) + ", so no cut-off applies.");
         if (r.id !== "link" || !isInstant(speed)) out.notes.push(CALENDAR_CAVEAT);
       }
       if (cons.indexOf("weekend") >= 0) {
         if (r.id === "swift") fail("No weekend settlement", "Correspondent banking settles on the business days of the banks involved, so weekend and public-holiday settlement is not available.");
-        else if (speed && !isInstant(speed)) fail("No weekend settlement", railStart(c, r) + " is set to settle " + speedText(speed) + ", on bank business days, so weekend and public-holiday settlement is not available. Choose a 24/7 settlement time in the assumptions only if your provider offers it.");
+        else if (speed && !isInstant(speed)) fail("No weekend settlement", railStart(c, r) + " is set to settle " + speedText(speed, r) + ", on bank business days, so weekend and public-holiday settlement is not available. Choose a 24/7 settlement time in the assumptions only if your provider offers it.");
         else if (r.id === "coin" && (m === "jit" || m === "credit")) fail("No weekend settlement", "The " + model(m).name.toLowerCase() + " model needs a bank funding leg (" + (m === "jit" ? "a fiat transfer into the on-ramp" : "a credit drawdown") + ") that runs in bank hours. Switch to a prefunded wallet or existing balances to settle at weekends.");
         else if (r.id === "coin") { out.weekendCaveat = true; out.notes.push("On-chain settlement runs 24/7 from a balance already held. Whether the beneficiary’s off-ramp credits fiat at weekends is " + GAP.toLowerCase() + ", so confirm it or pay out in tokens."); }
-        else out.notes.push("Runs 24/7, including weekends.");
+        else if (speed) out.notes.push("Runs 24/7, including weekends.");
       }
     }
     out.pass = !out.fails.length;
@@ -590,7 +725,7 @@
       var jitBps = jit ? val("cap.jitBps") : 0;
       var s = amount * spread / 1e4, j = amount * jitBps / 1e4, p = amount * pctFee / 1e4;
       var tx = s + j + p + fixedSend;
-      var wc = workingCapital(c, r, amount, speed, lateForCut);
+      var wc = workingCapital(c, r, amount, speed, lateForCut, ctx);
       var total = tx + wc.cost;
       var costKeys = [k + band.id, k + "pct", k + "fixed"].concat(ccyFee === "USD" && c.from !== "USD" ? [c.id + ".usd"] : []).concat(jit ? ["cap.jitBps"] : []);
       out.cost = {
@@ -625,9 +760,19 @@
       : ["There is no direct linkage to price, so use one of the other rails or a fintech transfer operator.", "The linkages that do exist carry a SGD 1,000 a day retail cap, so they suit small personal transfers rather than institutional tickets."];
     return ["BIS Working Paper 1385 finds that liquidity between US dollar stablecoins and non-US currencies is generally very thin, which can widen the spread.", "The on-chain fee is negligible, but BIS notes that conversion, trading and withdrawal fees at the on-ramp and off-ramp can add substantially to the total.", tokenText(c)];
   }
-  function railName(c, r) { return r.id === "link" && c.link ? c.link + " linkage" : r.name; }
+  // Labels follow the selected speed: a linkage is only called "instant" while its speed is instant.
+  function linkInstant(c) { return isInstant(speedOf(c, rail("link"))); }
+  function railFull(c, r) { return r.id === "link" && !linkInstant(c) ? "Local payment linkage" : r.name; }
+  function railShort(c, r) { return r.id === "link" && !linkInstant(c) ? "Payment linkage" : r.short; }
+  function railSub(c, r) {
+    var sp = speedOf(c, r);
+    if (r.id === "swift") return "Bank wire through correspondents";
+    if (r.id === "link") return isInstant(sp) ? "Retail instant payment linkage" : "Retail payment linkage, settling " + (sp ? speedText(sp, r) + " on bank business days" : "at an unstated time");
+    return isInstant(sp) ? "Institutional on-chain settlement" : "Institutional stablecoin settlement, off-ramp credit " + (sp ? speedText(sp, r) : "at an unstated time");
+  }
+  function railName(c, r) { return r.id === "link" && c.link ? c.link + " linkage" : railFull(c, r); }
   // Sentence form: "the regulated stablecoin corridor", "the PayNow–UPI linkage", "SWIFT correspondent banking".
-  function railIn(c, r) { return r.id === "swift" ? r.name : "the " + (r.id === "link" && c.link ? c.link + " linkage" : r.name.charAt(0).toLowerCase() + r.name.slice(1)); }
+  function railIn(c, r) { var n = railFull(c, r); return r.id === "swift" ? n : "the " + (r.id === "link" && c.link ? c.link + " linkage" : n.charAt(0).toLowerCase() + n.slice(1)); }
   function railStart(c, r) { var n = railIn(c, r); return n.charAt(0).toUpperCase() + n.slice(1); }
 
   function evaluateAll() {
@@ -718,13 +863,13 @@
       if (x.standIn) flags.push("No retail figure is available. This uses the top of the institutional working range, so actual cost may be higher.");
       if (x.edited) flags.push("Includes your edits.");
       return '<article class="card rail-card"><h3>' + esc(railName(c, r)) + '</h3><p class="rail-sub">' +
-        esc(r.id === "swift" ? "Bank wire through correspondents" : r.id === "link" ? "Retail instant payment linkage" : "Institutional on-chain settlement") + "</p>" + statusBadge(x) + cost +
+        esc(railSub(c, r)) + "</p>" + statusBadge(x) + cost +
         (flags.length ? '<p class="rail-flag">' + esc(flags.join(" ")) + "</p>" : "") +
         (k ? '<dl class="facts">' + costLines(c, k, x) + "</dl>" +
           '<p class="wc-formula"><span class="field-label">Working-capital formula</span>' + esc(k.wc.formula) + "</p>" +
           '<dl class="facts">' + line("Receive estimate", money(k.receive, c.to), "at 1 " + c.from + " = " + rate(k.fxRate) + " " + c.to + ", after transaction cost", k.prov.fx) +
           line("Monthly at " + num(k.freq, 0, 1) + " payments", money(k.monthly, c.from), profile(state.profile).name, prov("cap." + state.profile + ".freq")) + "</dl>" : "") +
-        '<dl class="facts facts-text"><div><dt>Settlement time</dt><dd>' + esc(x.speed ? SPEEDS[x.speed] : GAP) + "</dd></div><div><dt>Hours and cut-offs</dt><dd>" + esc(hoursText(r, x.speed)) + "</dd></div><div><dt>Main trade-off</dt><dd>" + esc(tradeOffs(c, r)[0]) + "</dd></div></dl>" +
+        '<dl class="facts facts-text"><div><dt>Settlement time</dt><dd>' + esc(x.speed ? speedLabel(x.speed, r) : GAP) + "</dd></div><div><dt>Hours and cut-offs</dt><dd>" + esc(hoursText(r, x.speed)) + "</dd></div><div><dt>Main trade-off</dt><dd>" + esc(tradeOffs(c, r)[0]) + "</dd></div></dl>" +
         '<details data-rail="' + r.id + '"' + (openIds.indexOf(r.id) >= 0 ? " open" : "") + "><summary>More on liquidity and operations</summary><ul>" + tradeOffs(c, r).slice(1).map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + '</ul><p class="cite">Sources: ' + cites(r.src.concat(r.id === "coin" ? c.tokenSrc : [])) + "</p></details></article>";
     }).join("");
   }
@@ -734,7 +879,7 @@
     function row(label, fn, cls) {
       return "<tr" + (cls ? ' class="' + cls + '"' : "") + '><th scope="row">' + esc(label) + "</th>" + results.map(function (x) { return '<td class="num' + (x.pass ? "" : " is-out") + '">' + (x.cost ? fn(x.cost, x) : "–") + "</td>"; }).join("") + "</tr>";
     }
-    $("breakdown-head").innerHTML = '<tr><th scope="col">' + esc(amountText(state.amount, c.from) + ", " + pairName(c)) + "</th>" + results.map(function (x) { return '<th scope="col" class="num">' + esc(x.rail.short) + (x.pass ? "" : '<span class="cell-sub">Disqualified, indicative only</span>') + "</th>"; }).join("") + "</tr>";
+    $("breakdown-head").innerHTML = '<tr><th scope="col">' + esc(amountText(state.amount, c.from) + ", " + pairName(c)) + "</th>" + results.map(function (x) { return '<th scope="col" class="num">' + esc(railShort(c, x.rail)) + (x.pass ? "" : '<span class="cell-sub">Disqualified, indicative only</span>') + "</th>"; }).join("") + "</tr>";
     $("breakdown").innerHTML =
       "<tr><th scope=\"row\">Hard filters</th>" + results.map(function (x) { return '<td class="num">' + statusBadge(x) + "</td>"; }).join("") + "</tr>" +
       row("FX spread", function (k) { return two(money(k.spreadAmt, c.from), bps(k.spreadBps)); }) +
@@ -748,7 +893,7 @@
       row("Monthly at profile frequency", function (k) { return two(money(k.monthly, c.from), num(k.freq, 0, 1) + " payments"); }) +
       row("Basis", function (k) { return provBadge(k.prov.total); });
     $("wc-formulas").innerHTML = results.filter(function (x) { return x.cost; }).map(function (x) {
-      return "<li><strong>" + esc(x.rail.short) + (x.pass ? "" : " (disqualified)") + ":</strong> " + esc(x.cost.wc.formula) + "</li>";
+      return "<li><strong>" + esc(railShort(c, x.rail)) + (x.pass ? "" : " (disqualified)") + ":</strong> " + esc(x.cost.wc.formula) + "</li>";
     }).join("");
   }
 
@@ -777,7 +922,7 @@
       var parts = [["spread", k.spreadBps + k.jitBps], ["fees", k.pctBps + k.fixedBps], ["wc", k.wc.cost / state.amount * 1e4]], at = 0;
       var status = x.standIn ? "institutional pricing only" : PROV_TEXT[k.prov.total].toLowerCase();
       s += '<g class="bar" data-i="' + i + '" tabindex="0" role="img" aria-label="' + esc(railName(c, x.rail) + ": " + labels[i] + ", " + status) + '"><rect class="hit" x="0" y="' + (y + 2) + '" width="' + W + '" height="' + (rowH - 8) + '"/>' +
-        '<text class="bar-label" x="6" y="' + (y + 19) + '">' + esc(x.rail.short) + '<tspan class="bar-status" dx="8">' + esc(status) + "</tspan></text>";
+        '<text class="bar-label" x="6" y="' + (y + 19) + '">' + esc(railShort(c, x.rail)) + '<tspan class="bar-status" dx="8">' + esc(status) + "</tspan></text>";
       parts.forEach(function (p, j) {
         var w = X(p[1]);
         if (w > 0.2) { s += seg(p[0], at + (at ? 1 : 0), by, Math.max(1, w - (at ? 1 : 0)), h, j === parts.length - 1 || !parts.slice(j + 1).some(function (q) { return X(q[1]) > 0.2; })); at += w; }
@@ -804,9 +949,10 @@
 
   function renderInputsSummary(c) {
     var p = profile(state.profile), usdRate = usdOf(c);
-    var usdAmt = state.amount === null ? null : usdEquiv(state.amount, usdRate);
+    var usdAmt = state.amount === null ? null : ticketUsd(c, state.amount);
     // Amount hint: currency, USD equivalent and the profile band (a note, not a filter).
-    if (usdAmt !== null) {
+    if (usdAmt === null) $("amount-hint").textContent = "In " + c.from + " (" + CCY_NAMES[c.from] + "), the sending currency. Enter a valid ticket size to compare the rails.";
+    else {
       var inBand = usdAmt >= p.band[0] && (p.band[1] === null || usdAmt <= p.band[1]);
       $("amount-hint").textContent = "In " + c.from + " (" + CCY_NAMES[c.from] + "), the sending currency. About " + money(usdAmt, "USD") + (c.from === "USD" ? "" : " at 1 USD = " + rate(usdRate) + " " + c.from) + ". " +
         p.name + " band: " + bandText(p) + (inBand ? "." : ". This ticket is outside it; results are still shown.");
@@ -820,7 +966,7 @@
     if (document.activeElement !== $("fx-usd")) $("fx-usd").value = Number(usdRate.toPrecision(8));
     $("fx-usd").disabled = c.from === "USD";
     $("fx-usd-row").hidden = c.from === "USD";
-    $("fx-hint").textContent = (state.amount !== null ? "Gross receive estimate before costs: " + money(state.amount * fx, c.to) + ". " : "") +
+    $("fx-hint").textContent = (state.amount !== null ? "Gross receive estimate before costs: " + money(grossReceive(c, state.amount), c.to) + ". " : "") +
       (c.from === "USD" ? "The USD rate is fixed at 1 on a USD-sent corridor, so USD-denominated fees need no conversion." :
         c.to === "USD" ? "The two rates are linked: 1 " + c.from + " = 1 ÷ (USD rate) USD, so editing either one updates the other. USD-denominated fixed fees (such as the SWIFT wire fee) convert to " + c.from + " at the USD rate." :
         "USD-denominated fixed fees (such as the SWIFT wire fee) convert to " + c.from + " at the USD rate. Together the two rates imply 1 USD ≈ " + rate(usdRate * fx) + " " + c.to + ".");
@@ -870,11 +1016,21 @@
     $("results").hidden = !ok;
     $("amount").setAttribute("aria-invalid", String(!ok));
     $("amount-error").hidden = ok;
+    $("disq").hidden = !ok;
     syncControls();
     renderInputsSummary(c);
+    // Persistence status is independent of the ticket: a failed save must never leave "saved" on screen.
+    markEdits();
     if (!ok) {
+      // Withdraw every figure computed for the previous ticket, inside #results and outside it (eligibility,
+      // disqualification details, amount hint, chart data), so nothing stale can be read, exported or printed.
       $("verdict").textContent = "Enter a ticket size to compare the rails.";
       $("eligibility").innerHTML = "";
+      $("disq-count").textContent = "Disqualified rails";
+      $("disq-list").innerHTML = "";
+      ["cards", "cards-note", "breakdown-head", "breakdown", "wc-formulas", "chart"].forEach(function (id) { $(id).innerHTML = ""; });
+      chartResults = [];
+      tip.hidden = true;
       return null;
     }
     var results = evaluateAll();
@@ -883,7 +1039,6 @@
     renderCards(c, results);
     renderBreakdown(c, results);
     renderChart(c, results);
-    markEdits();
     syncSharedUrl();
     return results;
   }
@@ -901,15 +1056,19 @@
     $("assume-head").innerHTML = '<tr><th scope="col">Rail</th>' + BANDS.map(function (b) { return '<th scope="col" class="num" data-band="' + b.id + '">' + b.name + " spread<small>bps, " + b.label + "</small></th>"; }).join("") +
       '<th scope="col" class="num">Ramp or % fee<small>bps</small></th><th scope="col" class="num">Fixed fee<small>in fee currency</small></th><th scope="col">Settlement time</th></tr>';
     $("assume").innerHTML = RAILS.map(function (r) {
-      var k = c.id + "." + r.id + ".", ccy = r.feeCcy(c);
+      var k = c.id + "." + r.id + ".", ccy = r.feeCcy(c), name = railFull(c, r);
       function cell(f, label) {
-        return '<td class="num" data-label="' + esc(label) + '"' + (f[0] === "b" ? ' data-band="' + f + '"' : "") + ">" + inputHtml(k + f, r.name + ", " + label) + provBadge(prov(k + f)) + "</td>";
+        return '<td class="num" data-label="' + esc(label) + '"' + (f[0] === "b" ? ' data-band="' + f + '"' : "") + ">" + inputHtml(k + f, name + ", " + label) + provBadge(prov(k + f)) + "</td>";
       }
-      var sp = val(k + "speed");
-      return '<tr><th scope="row">' + esc(r.name) + "<small>" + esc(r.id === "link" && !c.link ? "No direct linkage for this corridor. Anything you enter is shown as indicative only." : r.range) + " " + cites(r.src) + "</small></th>" +
+      var sp = speedOf(c, r), old = legacyVal(k + "speed");
+      // The cited range is the source benchmark; the current setting is shown separately, so an edited speed never sits under an "instant, 24/7" benchmark unremarked.
+      var current = old !== null ? "Current setting: your saved value “" + old + "” is no longer supported, so this rail is disqualified until you choose a settlement time."
+        : "Current setting: " + (sp ? speedLabel(sp, r) : GAP) + (isEdited(k + "speed") ? " (your edited input)." : " (default).");
+      return '<tr><th scope="row">' + esc(name) + "<small>" + esc(r.id === "link" && !c.link ? "No direct linkage for this corridor. Anything you enter is shown as indicative only." : "Source benchmark: " + r.range) + " " + cites(r.src) + " " + esc(current) + "</small></th>" +
         BANDS.map(function (b) { return cell(b.id, b.name + " spread, bps"); }).join("") + cell("pct", "Ramp or % fee, bps") + cell("fixed", "Fixed fee, " + ccy) +
-        '<td data-label="Settlement time"><select data-key="' + esc(k + "speed") + '" aria-label="' + esc(r.name) + ', settlement time"><option value="">' + GAP + "</option>" +
-        RAIL_SPEEDS[r.id].map(function (s) { return '<option value="' + s + '"' + (s === sp ? " selected" : "") + ">" + SPEEDS[s] + "</option>"; }).join("") + "</select>" + provBadge(prov(k + "speed")) + "</td></tr>";
+        '<td data-label="Settlement time"><select data-key="' + esc(k + "speed") + '" aria-label="' + esc(name) + ', settlement time">' +
+        (old !== null ? '<option value="" disabled selected>Unsupported saved value “' + esc(old) + "”: choose one</option>" : "") + '<option value=""' + (old === null && !sp ? " selected" : "") + ">" + GAP + "</option>" +
+        RAIL_SPEEDS[r.id].map(function (s) { return '<option value="' + s + '"' + (old === null && s === sp ? " selected" : "") + ">" + esc(speedLabel(s, r)) + "</option>"; }).join("") + "</select>" + provBadge(old !== null ? "edited" : prov(k + "speed")) + "</td></tr>";
     }).join("");
     var p = profile(state.profile);
     var capFields = [
@@ -930,14 +1089,20 @@
     markEdits();
   }
   function markEdits() {
-    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(usdEquiv(state.amount, usdOf(corridor(state.corridor)))).id;
+    var n = Object.keys(edits).length, band = state.amount === null ? null : bandFor(ticketUsd(corridor(state.corridor), state.amount)).id;
     var cur = corridor(state.corridor);
     [].forEach.call(document.querySelectorAll("[data-key]"), function (el) { el.classList.toggle("is-edited", isEdited(el.id === "fx-rate" ? fxKey(cur) : el.dataset.key)); });
     [].forEach.call(document.querySelectorAll("#assume-table [data-band]"), function (el) { el.classList.toggle("in-use", el.dataset.band === band); });
     $("edit-count").textContent = sharedView
       ? (n ? n + (n === 1 ? " value" : " values") + " edited in this shared view, held for this visit only and not saved in this browser" : "Shared view: all values at their defaults. Your own saved edits are untouched.")
       : (n ? n + (n === 1 ? " value" : " values") + (storageFailed ? " edited for this visit only, not saved: this browser blocked storage. Still included in share links" : " edited, saved in this browser and included in share links") : "All values are at their defaults");
-    $("reset").disabled = !n;
+    var old = sharedView ? [] : Object.keys(legacy);
+    $("reset").disabled = !n && !old.length;
+    $("migration-warning").hidden = !old.length;
+    $("migration-warning").textContent = old.length ? "Saved settings need your attention. " + old.map(function (k) {
+      var parts = k.split("."), c = corridor(parts[0]), r = rail(parts[1]);
+      return pairName(c) + ", " + railName(c, r) + ": your saved settlement time “" + legacy[k] + "” is no longer supported, because this version cannot check it against your urgency and cut-off filters";
+    }).join("; ") + ". " + (old.length === 1 ? "That rail is" : "Those rails are") + " disqualified until you choose a supported settlement time under Editable assumptions or reset all to defaults. Your original saved value is kept in this browser until then." : "";
     renderSharedBar();
   }
 
@@ -964,8 +1129,8 @@
     if (!results) return;
     logTimer = setTimeout(function () {
       var c = corridor(state.corridor), ctx = pairName(c) + ", " + amountText(state.amount, c.from) + ", " + state.profile + ", " + state.model + ", " + state.urgency + (state.constraints.length ? ", " + state.constraints.join("+") : "");
-      var pass = results.filter(function (x) { return x.pass; }).map(function (x) { return x.rail.short; });
-      var fail = results.filter(function (x) { return !x.pass; }).map(function (x) { return x.rail.short + " (" + x.fails.map(function (f) { return f.tag.toLowerCase(); }).join(", ") + ")"; });
+      var pass = results.filter(function (x) { return x.pass; }).map(function (x) { return railShort(c, x.rail); });
+      var fail = results.filter(function (x) { return !x.pass; }).map(function (x) { return railShort(c, x.rail) + " (" + x.fails.map(function (f) { return f.tag.toLowerCase(); }).join(", ") + ")"; });
       var key = ctx + pass + fail;
       if (key === lastLogged) return;
       lastLogged = key;
@@ -984,18 +1149,18 @@
   }
   function exportCsv() {
     var cur = corridor(state.corridor);
-    var curUsd = state.amount / usdOf(cur);
+    var curUsd = ticketUsd(cur, state.amount); // the one rounded USD equivalent, reused for every corridor
     var rows = [];
     CORRIDORS.forEach(function (c) {
-      var same = c.from === cur.from, amt = same ? state.amount : Math.round(curUsd * usdOf(c) * 100) / 100;
+      var same = c.from === cur.from, amt = same ? state.amount : mulDivCents(curUsd, usdOf(c), 1);
       var res = RAILS.map(function (r) { return evaluate(c, r, amt); }), order = ranked(res);
       res.forEach(function (x) {
         var k = x.cost;
         rows.push([AS_OF, profile(state.profile).name, model(state.model).name, c.id, c.from, c.to, fxOf(c), usdOf(c),
-          amt, usdEquiv(amt, usdOf(c)), c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
+          amt, x.usdAmount, c.id === cur.id ? "Entered" : same ? "Entered (same send currency)" : "Converted from the entered ticket via USD equivalent",
           urgency(state.urgency).name, submitLine(c, toMin(state.submit)), constraintText(), on("licensed") ? (state.countPayments ? "Yes" : "No") : "Filter off", val(c.id + ".swiftCut") + " " + zoneLabel(zonesOf(c).from) + " (sender local)", val(c.id + ".rampCut") + " " + zoneLabel(zonesOf(c).to) + " (beneficiary local)",
           railName(c, x.rail), x.pass ? "Eligible" : "Disqualified", x.fails.map(function (f) { return f.tag + ": " + f.text; }).join(" | "), x.notes.join(" | "),
-          x.speed ? SPEEDS[x.speed] : GAP,
+          x.speed ? speedLabel(x.speed, x.rail) : GAP,
           k ? k.spreadBps : "", k ? r2(k.spreadAmt) : "", k ? k.jitBps : "", k ? r2(k.jitAmt) : "", k ? k.pctBps : "", k ? r2(k.pctAmt) : "",
           k ? k.fixedCcy + " " + k.fixedOrig : "", k ? r2(k.fixedAmt) : "", k ? r2(k.tx) : "",
           k ? k.wc.rateLabel + " " + k.wc.rate + "%" : "", k ? k.wc.floatDays : "", k ? k.wc.held : "", k ? k.wc.formula : "", k ? r2(k.wc.cost) : "",
@@ -1032,6 +1197,8 @@
   }
   var disqWasOpen = false, printing = false;
   function beforePrint() {
+    // Browser print (Ctrl+P) cannot be cancelled, but with no valid ticket every previous result has already been
+    // cleared, so the brief carries only the inputs and the "enter a ticket size" prompt.
     if (printing) return;
     printing = true;
     disqWasOpen = $("disq").open; $("disq").open = true;
@@ -1152,7 +1319,7 @@
   }
   $("save-shared").addEventListener("click", function () {
     // Only leave shared view (and clear its link) once the write has really happened.
-    if (!save(EDIT_KEY, edits)) {
+    if (!save(EDIT_KEY, withLegacy(edits))) {
       $("storage-error").textContent = "Not saved. " + STORAGE_HELP + " You are still in the shared view, and its link is unchanged.";
       $("storage-error").hidden = false;
       U.showToast("Shared edits not saved: this browser blocked storage. See the message under the shared-view bar.", "error");
@@ -1166,7 +1333,7 @@
     log("adopted", "Shared edits saved as local defaults, " + n + " values");
   });
   $("return-local").addEventListener("click", function () {
-    edits = cleanEdits(load(EDIT_KEY));
+    loadLocal();
     leaveSharedView();
     state.countPayments = false;
     $("assume-error").hidden = true;
@@ -1204,7 +1371,8 @@
   $("reset").addEventListener("click", function () {
     // In shared view, reset clears only the in-memory shared edits; the user's saved local edits stay untouched.
     var dropped = sharedView ? true : drop(EDIT_KEY);
-    edits = {}; $("assume-error").hidden = true; renderAssumptions(); update();
+    edits = {}; if (!sharedView) legacy = {};
+    $("assume-error").hidden = true; renderAssumptions(); update();
     $("edit-count").textContent = sharedView ? "Shared view reset to defaults. Your own saved edits are untouched."
       : dropped ? "All values reset to their defaults" : "Reset for this visit only. " + STORAGE_HELP + " Your old saved edits will return when you reload.";
     if (!dropped) U.showToast("Reset not saved: this browser blocked storage, so your old edits will return on reload.", "error");
@@ -1233,6 +1401,7 @@
     exportCsv();
   });
   $("print").addEventListener("click", function () {
+    if (state.amount === null) { U.showToast("Enter a valid ticket size before printing a brief.", "warn"); $("amount").focus(); return; }
     beforePrint();
     log("printed", "A4 brief, " + state.corridor);
     U.preparePrintHeader(printMeta(true));
@@ -1246,7 +1415,7 @@
   document.addEventListener("click", function (e) {
     var sum = e.target.closest("summary"), d = sum && sum.parentNode;
     if (!d || d.open) return;
-    if (d.dataset.rail) log("opened", rail(d.dataset.rail).short + " details");
+    if (d.dataset.rail) log("opened", railShort(corridor(state.corridor), rail(d.dataset.rail)) + " details");
     else if (d.id === "assumptions") log("opened", "Editable assumptions");
     else if (d.id === "disq") log("opened", "Disqualified rails");
   });
@@ -1273,9 +1442,17 @@
   if (typeof window.__railsTestHook === "function") {
     window.__railsTestHook({
       state: state, parseAmount: parseAmount, usdEquiv: usdEquiv, bandFor: bandFor, valid: valid, cleanEdits: cleanEdits, setVal: setVal, val: val,
-      evaluate: function (corridorId, railId, amount, ctx) { return evaluate(corridor(corridorId), rail(railId), amount, ctx); },
+      // ctx is merged over the live state, so every input (including the profile and model behind working
+      // capital) comes from one explicit context rather than a mix of ctx and global state.
+      evaluate: function (corridorId, railId, amount, ctx) {
+        var full = {};
+        Object.keys(state).forEach(function (k) { full[k] = state[k]; });
+        if (ctx) Object.keys(ctx).forEach(function (k) { full[k] = ctx[k]; });
+        return evaluate(corridor(corridorId), rail(railId), amount, full);
+      },
+      mulDivCents: mulDivCents, ticketUsd: function (corridorId, amount) { return ticketUsd(corridor(corridorId), amount); },
       railSpeeds: RAIL_SPEEDS, urlState: urlState, update: update, renderAssumptions: renderAssumptions,
-      edits: function () { return edits; }, sharedView: function () { return sharedView; }, shareWarning: function () { return shareWarning; }
+      edits: function () { return edits; }, legacy: function () { return legacy; }, sharedView: function () { return sharedView; }, shareWarning: function () { return shareWarning; }
     });
   }
 })();
