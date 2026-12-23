@@ -397,6 +397,37 @@
     return out;
   }
 
+  /**
+   * Report every key the current URL supplies more than once, before
+   * decodeUrlState collapses them (it keeps only the last occurrence). A key
+   * carried both inside the packed ?state= param and as a readable param
+   * counts twice. Returns { key: [value, ...] } with one entry per occurrence
+   * (arrays joined with ","), or {} when nothing is repeated.
+   */
+  function duplicateUrlParams(options) {
+    var opts = options || {};
+    var loc = global.location || {};
+    var params = readParams(opts.search != null ? opts.search : loc.search) ||
+                 readParams(opts.hash != null ? opts.hash : loc.hash);
+    var seen = {}, out = {};
+    if (!params) return out;
+    function note(key, v) {
+      if (UNSAFE_KEYS[key]) return;
+      var t = Array.isArray(v) ? v.join(",") : isPlainObject(v) ? JSON.stringify(sortKeysDeep(v)) : String(v);
+      (seen[key] = seen[key] || []).push(t);
+    }
+    params.forEach(function (raw, key) { note(key, raw); });
+    var packed = params.getAll(JSON_PARAM);
+    if (packed.length === 1 && packed[0].length <= MAX_PARAM_LENGTH) {
+      try {
+        var parsed = JSON.parse(base64UrlDecode(packed[0]));
+        if (isPlainObject(parsed)) Object.keys(parsed).forEach(function (k) { if (k !== JSON_PARAM) note(k, parsed[k]); });
+      } catch (e) { /* malformed: inspectUrlState reports it */ }
+    }
+    Object.keys(seen).forEach(function (k) { if (seen[k].length > 1) out[k] = seen[k]; });
+    return out;
+  }
+
   function baseUrl() {
     var loc = global.location;
     if (!loc) return "";
@@ -741,6 +772,7 @@
     copyShareLink: copyShareLink,
     stateFitsUrl: stateFitsUrl,
     inspectUrlState: inspectUrlState,
+    duplicateUrlParams: duplicateUrlParams,
     URL_STATE_LIMIT: URL_STATE_LIMIT,
     URL_DECODE_LIMIT: MAX_PARAM_LENGTH,
     // Toast

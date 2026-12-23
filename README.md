@@ -106,16 +106,17 @@ Each rail faces pass or fail gates before any cost comparison:
 
 - Does a direct linkage exist?
 - Is the amount within the SGD 1,000 a day linkage cap?
-- Does the rail settle in time for the urgency you chose?
+- Does the rail settle in time for the urgency you chose? This is worked out from the rail's selected settlement time whether or not the cut-off filter is on. Under the just-in-time model the fiat funding leg counts too, so same-business-day urgency fails if funding plus settlement finishes after midnight on your submission date (sender local time), and within-minutes urgency fails for any funding leg.
 
 You can switch on three operating constraints. One failure rules a rail out, and every disqualified rail is listed with the exact reasons.
 
 ### 1. Cut-off time (with time-zone conversion)
 
-- **Stablecoin rail.** The page first converts your submission time from the sender's time zone to the beneficiary's. It then adds the JIT funding leg (JIT model only) and about 5 minutes on-chain, and compares the result with the off-ramp's fiat cut-off in beneficiary local time, on your submission date.
+- **Stablecoin rail.** The page first converts your submission time from the sender's time zone to the beneficiary's. It then adds the JIT funding leg (JIT model only) and the on-chain time of the selected settlement speed, and compares the result with the off-ramp's fiat cut-off in beneficiary local time, on your submission date.
   - Previous-day and next-day wraps are handled.
   - The reason shows both clocks, for example "Submitted 10:00 SGT (UTC+8) = 21:00 EST (UTC-5) the previous day".
 - **SWIFT.** The same-day cut-off is in sender local time and is shown with its zone label.
+- **Edited settlement times.** Every timing check and operating-hours text follows the selected speed. A rail set to T+1 to T+3 or 2 to 5 days fails the cut-off and weekend filters and is never described as instant or 24/7. Each rail offers only the speeds the checks support: SWIFT has no instant 24/7 option, and the linkage has no same-business-day option because no linkage cut-off is modelled.
 - **Limits:**
   - Standard offsets only. Daylight saving is not modelled, and US Eastern (EST, UTC-5) is assumed for the US dollar leg.
   - **Business days and public holidays are not modelled.** The cut-off check ignores weekends and public holidays in either country, and non-standard settlement calendars.
@@ -123,7 +124,7 @@ You can switch on three operating constraints. One failure rules a rail out, and
 
 ### 2. Weekend settlement
 
-- SWIFT fails.
+- SWIFT fails, and so does any rail whose settlement time is set to a business-day speed.
 - The stablecoin rail fails under the just-in-time or credit-line models, because they need a bank funding leg.
 - With a prefunded wallet or existing balances, the stablecoin rail passes on-chain. The verdict then states that it is eligible subject to unverified weekend fiat crediting at the off-ramp, which the cited sources do not state.
 - Public holidays are not modelled separately.
@@ -163,7 +164,7 @@ The research register shows two different kinds of licensing, and the page keeps
 The page loads `./suite-utils.js`, the suite's shared helper file, for these jobs:
 
 - **CSV export.** RFC 4180 quoting, a formula-injection guard and a UTF-8 BOM. The export covers all 9 corridors × 3 rails, with eligibility, reasons, cost lines, the working-capital formula, provenance flags, the licensing opt-in, the calendar caveat and the day-count convention. It is blocked with a message while the ticket size is blank or invalid.
-- **A4 print brief.** The header labels today's date "Printed", separately from "Data as of 21 Dec 2026". The brief also includes an inputs summary with sender and beneficiary times, the licensing basis and the calendar caveat.
+- **A4 print brief.** The header labels today's date "Printed", separately from "Data as of 21 Dec 2026". The brief also includes an inputs summary with sender and beneficiary times, the licensing basis and the calendar caveat. The activity log is never printed.
 - **Share links and URL state.** Details below.
 - **30-day freshness badge.** It flags the data once it is more than 30 days past 21 Dec 2026.
 - HTML escaping and the toast messages.
@@ -174,9 +175,10 @@ A share link carries your inputs and edited assumptions in the URL, so anyone wi
 
 - **Length limit.** `SuiteUtils.URL_STATE_LIMIT` (3,900 characters, measured on the encoded `state` parameter) sits below the decoder's own 4,000-character limit. The share button checks with `SuiteUtils.stateFitsUrl` and refuses with a message, copying nothing, when a link would be too long.
 - **Bad links.** If a page opens with a `state` parameter that is too long or malformed, or one carrying values that fail validation, a visible warning says the shared settings were not loaded. They are not dropped silently.
-- **Validation.** Every value is checked against fixed lists and ranges. For example, a USD rate other than 1 on USD-AED is rejected.
+- **Validation.** Every value is checked against fixed lists and ranges. For example, a USD rate other than 1 on USD-AED is rejected. Each rejected field (profile, model, corridor, ticket, urgency, time, hard filters, licence opt-in, edits, unknown settings) is named in the warning. An invalid or missing ticket is never replaced by a default; the comparison waits for a valid amount. While anything was rejected, the original link stays in the address bar.
+- **Ticket format.** Digits with an optional decimal point and up to two decimals; commas only as thousands separators in groups of three (1,234,567.89). Anything else, such as 1,50, is an error rather than a different amount. The share button refuses while the ticket is blank or invalid.
 - **Shared view.** A page opened from a share link works on the link's settings in session memory only. Neither the link's edits nor edits you make in shared view are ever written to your saved edits in local storage. A bar offers two choices:
-  - **Save shared edits as my local defaults** writes the current shared-view edits to local storage, only when clicked.
+  - **Save shared edits as my local defaults** writes the current shared-view edits to local storage, only when clicked. If the browser blocks the write (storage full or disabled), the page says so, stays in shared view and keeps the link; it never reports a failed save as saved.
   - **Return to my local edits** leaves shared view, restores your saved edits and clears the URL state.
 
   The address bar follows your shared-view edits so a reload shows the same view. If the edits grow too long for a link, the settings are removed from the address bar rather than left stale, and a notice in the bar says that a reload would now open your own saved edits. Nothing is written to local storage either way.
@@ -192,6 +194,14 @@ python3 -m http.server 8000
 ```
 
 Then open <http://localhost:8000> in a browser.
+
+## Tests
+
+```bash
+node --test
+```
+
+`tests/regression.test.mjs` runs `app.js` and `suite-utils.js` in a `node:vm` context with a minimal DOM and storage mock. It needs no dependencies.
 
 ## Files
 
